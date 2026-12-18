@@ -605,7 +605,7 @@
     const idt = identityFresh(bus) ? bus.identity : null;
     const verified = idt && idt.id !== "UNKNOWN";
     const shownName = verified ? idt.name : bus.driverName;
-    const shownPhoto = (verified && ROSTER[idt.id]?.photo) || (verified ? avatarDataUri(idt.name) : bus.driverPhoto);
+    const shownPhoto = verified ? rosterPhoto(idt) || avatarDataUri(idt.name) : bus.driverPhoto;
     const photoEl = $("driverPhoto");
     if (photoEl.getAttribute("src") !== shownPhoto) {
       photoEl.setAttribute("src", shownPhoto);
@@ -748,6 +748,13 @@
   const IDENTITY_FRESH_MS = 15000;
   const ROSTER = window.DRIVER_ROSTER || {};
   const identityFresh = (bus) => bus.identity && Date.now() - bus.identity.at < IDENTITY_FRESH_MS;
+  const normName = (s) => String(s || "").normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ");
+  // Chỉ dùng ảnh trong danh sách khi tên đăng ký trùng tên trong danh sách,
+  // tránh hiện ảnh người khác nếu một mã TX được đăng ký lại cho người mới.
+  function rosterPhoto(idt) {
+    const r = idt && ROSTER[idt.id];
+    return r?.photo && normName(r.name) === normName(idt.name) ? r.photo : null;
+  }
 
   function applyIdentity(bus, d) {
     const id = d.driverId ?? d.drv;
@@ -816,7 +823,7 @@
     const photoBox = $("idPhoto");
     photoBox.className = `ident-photo ${known ? "known" : stranger ? "stranger" : ""}`;
     const img = $("idPhotoImg");
-    const photo = known ? ROSTER[idt.id]?.photo : null;
+    const photo = known ? rosterPhoto(idt) : null;
     if (photo) {
       if (img.getAttribute("src") !== photo) img.setAttribute("src", photo);
       img.alt = `Ảnh ${idt.name}`;
