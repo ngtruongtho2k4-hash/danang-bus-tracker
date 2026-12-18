@@ -5,6 +5,7 @@ Chương trình dùng **model Random Forest của project DriverMonitoringAI** (
 1. Nhận diện trạng thái tài xế từ khuôn mặt: **tỉnh táo / buồn ngủ / ngủ gục / không thấy mặt**.
 2. **Nhận diện danh tính**: ai đang lái, có phải người lạ không.
 3. Gửi kết quả cho **ESP32** qua cáp USB. ESP32 **kêu còi** và đưa kết quả lên **web**.
+4. **Cảnh báo Telegram cho người quản lý**: ngủ gục hoặc người lạ thì điện thoại quản lý nhận ngay ảnh + vị trí xe (mục 4).
 
 ```
 Webcam ─▶ FaceMesh ─▶ 5 đặc trưng (left_ear, right_ear, ear, mar, mean_ear) ─▶ Random Forest ─▶ alert / drowsy / yawning
@@ -153,7 +154,7 @@ python driver_monitor.py --no-serial
 | Tùy chọn | Ý nghĩa |
 |---|---|
 | `--engine rules` | Dùng bộ luật EAR/PERCLOS (MediaPipe Face Landmarker) thay cho model Random Forest |
-| `--fusion off` | Dùng nguyên nhãn của model, tắt kiểm tra chéo (xem mục 5) |
+| `--fusion off` | Dùng nguyên nhãn của model, tắt kiểm tra chéo (xem mục 6) |
 | `--no-id` | Tắt nhận diện danh tính |
 | `--id-threshold 0.6` | Ngưỡng giống khuôn mặt (mặc định 0,50). Người lạ bị nhận nhầm thì tăng lên |
 | `--mqtt off` / `--mqtt on` | Không gửi thẳng lên web / luôn gửi thẳng, kể cả khi có ESP32 |
@@ -161,10 +162,67 @@ python driver_monitor.py --no-serial
 | `--prefix danabus/24srlo` | Tiền tố topic, phải trùng với firmware và web |
 | `--camera 1` | Chọn webcam khác (webcam USB rời) |
 | `--video file.mp4 --no-window` | Chạy thử bằng file video |
+| `--notify off` | Tắt cảnh báo Telegram (mặc định tự bật nếu `.env` có token) |
 
 ---
 
-## 4. Các bước kiểm tra
+## 4. Cảnh báo Telegram cho người quản lý
+
+Khi tài xế **ngủ gục** hoặc có **người lạ** ngồi ghế lái, điện thoại người quản lý nhận ngay tin nhắn:
+
+```
+🚨 NGỦ GỤC – Xe 43B-028.45 · Tuyến 05          [ảnh chụp từ camera]
+Tài xế: Phan Quang Khải (TX-DN104, khớp 86%)
+Nhắm mắt 2,0 s · AI: nhắm mắt 93% · 08:30:05 19/12 · 35 km/h
+📍 https://maps.google.com/?q=16.061000,108.223800
+```
+
+Khi tài xế tỉnh lại, bot trả lời vào đúng tin đó: **"✅ Đã tỉnh lại sau 3,2 s"**.
+
+Quản lý có thể nhắn lệnh cho bot bất cứ lúc nào:
+
+| Lệnh | Bot trả lời |
+|---|---|
+| `/trangthai` | Trạng thái tài xế, tên, nhãn AI, tốc độ, link vị trí |
+| `/vitri` | Ghim vị trí xe trên bản đồ Telegram |
+| `/anh` | Ảnh camera ngay lúc này |
+| `/homnay` | Tóm tắt ca lái: số lần ngủ gục, buồn ngủ, người lạ, **điểm an toàn /100** |
+
+**Điểm an toàn** của ca lái = 100 − (10 × ngủ gục + 4 × buồn ngủ + 15 × người lạ) ÷ số giờ lái (ca dưới 1 giờ tính như 1 giờ).
+
+### Cài đặt (khoảng 5 phút)
+1. Mở Telegram, tìm **@BotFather**, gửi `/newbot`, đặt tên (ví dụ `DanaBus Canh Bao`) và username (phải kết thúc bằng `bot`, ví dụ `danabus_canhbao_bot`). BotFather trả về **token** dạng `123456789:AA...`.
+2. Trong thư mục `driver_monitor`, copy `.env.example` thành `.env` rồi dán token:
+   ```
+   TELEGRAM_BOT_TOKEN=123456789:AA...
+   ```
+3. Chạy công cụ cài đặt:
+   ```bash
+   python notify_setup.py
+   ```
+   Công cụ kiểm tra token, rồi **chờ bạn nhắn `/start` cho bot**. Sau đó nó tự ghi chat id vào `.env` và gửi 1 tin thử kèm ảnh.
+   Muốn thêm người nhận (ví dụ giảng viên): người đó nhắn `/start` cho bot khi `driver_monitor.py` đang chạy, bot trả về chat id của họ. Thêm id đó vào `TELEGRAM_CHAT_IDS`, cách nhau dấu phẩy.
+4. Chạy như bình thường: `python driver_monitor.py` (hoặc `--no-serial`). Dòng dưới cửa sổ camera hiện **Telegram: OK** sau khi gửi được tin đầu tiên.
+
+Ghi chú:
+- **Vị trí GPS** lấy từ telemetry ESP32 gửi lên MQTT. Chưa cắm ESP32 thì tin nhắn ghi "Chưa có vị trí GPS". ESP32 đang chạy vị trí giả lập (GPS chưa bắt được vệ tinh) thì tin nhắn ghi rõ "vị trí giả lập".
+- **Chống spam**: cùng một loại cảnh báo chỉ gửi 1 lần mỗi 60 giây; người lạ chỉ báo lại sau 5 phút.
+- Chọn loại cảnh báo trong `TELEGRAM_NOTIFY`: `ASLEEP` (ngủ gục), `STRANGER` (người lạ), `DRIVER_ON` (tài xế nhận ca), `SLEEPY` (buồn ngủ, dễ nhiều tin).
+- **Bảo mật**: file `.env` (token) không lên GitHub. Bot chỉ trả lời lệnh từ chat id có trong `.env`; người khác nhắn chỉ nhận được chat id của chính họ. Ảnh chỉ gửi vào Telegram, không lưu lên server nào khác.
+- Mất mạng hoặc Telegram lỗi thì tin nhắn bị bỏ qua, nhưng **còi và web vẫn chạy bình thường** vì gửi Telegram chạy ở luồng riêng.
+
+| # | Thử | Kết quả đúng |
+|---|---|---|
+| T1 | `python notify_setup.py` | Điện thoại nhận tin thử kèm ảnh |
+| T2 | Chạy `driver_monitor.py`, nhìn camera | Tin "🟢 TÀI XẾ NHẬN CA" kèm ảnh (nếu bật `DRIVER_ON`) |
+| T3 | Nhắm mắt 2 giây | Trong 1–3 giây: tin "🚨 NGỦ GỤC" kèm ảnh và vị trí |
+| T4 | Mở mắt | Bot trả lời "✅ Đã tỉnh lại sau … s" |
+| T5 | Người chưa đăng ký ngồi vào | Tin "⚠️ NGƯỜI LẠ ĐANG NGỒI GHẾ LÁI" kèm ảnh |
+| T6 | Nhắn `/anh`, `/vitri`, `/homnay` | Bot trả lời ảnh camera, vị trí, tóm tắt ca |
+
+---
+
+## 5. Các bước kiểm tra
 
 | # | Thao tác | Kết quả đúng |
 |---|---|---|
@@ -182,7 +240,7 @@ python driver_monitor.py --no-serial
 
 ---
 
-## 5. Model AI và các điểm đã sửa
+## 6. Model AI và các điểm đã sửa
 
 **Model gốc:**
 - File `ai_model/driver_rf.pkl`, giữ nguyên.
@@ -205,7 +263,7 @@ python driver_monitor.py --no-serial
 
 ---
 
-## 6. Xử lý sự cố
+## 7. Xử lý sự cố
 
 | Hiện tượng | Cách xử lý |
 |---|---|
@@ -218,7 +276,7 @@ python driver_monitor.py --no-serial
 | Web không đổi | Topic phải trùng `danabus/24srlo`; xem MQTTX có gói `driver/bus-05` không |
 | Không nghe tiếng bíp trên laptop | Chỉ kêu khi không có ESP32 (hoặc dùng `--beep on`); bật âm lượng hệ thống |
 
-## 7. Cấu trúc thư mục
+## 8. Cấu trúc thư mục
 
 | Đường dẫn | Nội dung |
 |---|---|
@@ -228,6 +286,7 @@ python driver_monitor.py --no-serial
 | `detector.py` | Bộ máy trạng thái theo thời gian (dùng cho cả 2 engine) |
 | `face_id.py`, `enroll_driver.py` | Nhận diện danh tính, đăng ký khuôn mặt |
 | `serial_link.py`, `payloads.py`, `alerts.py` | Gửi ESP32; gửi MQTT trực tiếp; tiếng bíp trên laptop |
+| `telegram_alert.py`, `notify_setup.py`, `.env.example` | Cảnh báo Telegram cho quản lý; công cụ cài đặt; mẫu cấu hình |
 | `ai_model/` | Model của project DriverMonitoringAI |
 | `training/` | Script thu dữ liệu và train lại, kèm dataset (chỉ có số liệu, không có ảnh) |
-| `tests/` | 24 test tự động: `python -m unittest discover -s tests -v` |
+| `tests/` | 45 test tự động: `python -m unittest discover -s tests -v` |

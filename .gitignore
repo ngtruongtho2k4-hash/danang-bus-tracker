@@ -13,3 +13,6 @@ assets/drivers/*
 driver_monitor/drivers/
 # Model tải tự động (YuNet/SFace/Face Landmarker) và model train lại
 driver_monitor/training/models/
+
+# Bí mật cảnh báo Telegram (bot token, chat id)
+driver_monitor/.env

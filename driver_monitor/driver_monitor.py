@@ -301,6 +301,9 @@ def parse_args():
     ap.add_argument("--invert-pitch", action="store_true",
                     help="đảo dấu góc cúi đầu nếu cúi xuống mà HUD hiện số dương")
     ap.add_argument("--quiet", action="store_true", help="không in log của ESP32")
+    ap.add_argument("--notify", choices=["auto", "on", "off"], default="auto",
+                    help="cảnh báo Telegram cho quản lý: auto = bật nếu .env có TELEGRAM_BOT_TOKEN")
+    ap.add_argument("--env", default=None, help="file cấu hình (mặc định driver_monitor/.env)")
     return ap.parse_args()
 
 
@@ -346,12 +349,26 @@ def main() -> None:
         if not link.connect():
             print("[SERIAL] Chưa thấy ESP32, vẫn chạy AI và sẽ tự kết nối khi cắm cáp.")
 
+    tg = None
+    if args.notify != "off":
+        from telegram_alert import DEFAULT_ENV, TelegramConfig, TelegramHub, load_env
+
+        env_path = args.env or DEFAULT_ENV
+        tg_cfg = TelegramConfig.from_env(load_env(env_path))
+        if tg_cfg.configured:
+            tg = TelegramHub(tg_cfg)
+            print(f"[TELEGRAM] Bật cảnh báo cho {len(tg_cfg.chat_ids)} người nhận "
+                  f"({', '.join(sorted(tg_cfg.notify))}). Lệnh: /trangthai /vitri /anh /homnay")
+        elif args.notify == "on":
+            print(f"[TELEGRAM] Chưa cấu hình: tạo {env_path} theo .env.example rồi chạy python notify_setup.py")
+
     mqtt = None
-    if args.mqtt != "off":
+    if args.mqtt != "off" or tg:
         try:
             from alerts import MqttDirect
 
-            mqtt = MqttDirect(args.broker, args.mqtt_port, args.prefix, args.bus)
+            mqtt = MqttDirect(args.broker, args.mqtt_port, args.prefix, args.bus,
+                              on_telemetry=tg.gps.update if tg else None, publish=args.mqtt != "off")
         except ImportError:
             print("[MQTT] Thiếu thư viện paho-mqtt (pip install paho-mqtt) -> không gửi thẳng lên web.")
 
@@ -402,6 +419,8 @@ def main() -> None:
             ident = ident_engine.update(now, frame) if ident_engine else None
             label, conf = mode.label()
             state = AWAKE if res.calibrating else res.state
+            if tg:
+                tg.on_frame(now, frame, state, ident, res, label, conf)
 
             if state != last_state:
                 log.writerow([datetime.now().isoformat(timespec="seconds"), state, "; ".join(res.reasons),
@@ -426,7 +445,7 @@ def main() -> None:
             if link and now - last_send >= SEND_INTERVAL_S:
                 if link.send(serial_payload(state, **fields)):
                     last_send = now
-            if mqtt and (args.mqtt == "on" or not esp_active) and now - last_mqtt >= MQTT_INTERVAL_S:
+            if mqtt and mqtt.can_publish and (args.mqtt == "on" or not esp_active) and now - last_mqtt >= MQTT_INTERVAL_S:
                 if mqtt.publish(web_payload(args.bus, state, since_ms=(now - state_since) * 1000, **fields)):
                     last_mqtt = now
             if beeper:
@@ -435,7 +454,9 @@ def main() -> None:
             if not args.no_window:
                 link_text = "ESP32: tat (--no-serial)" if link is None else (
                     f"ESP32: {link.port} {'OK' if link.active else 'dang cho...'}" if link.connected else "ESP32: chua ket noi")
-                if mqtt:
+                if tg:
+                    link_text += f"   {tg.status_text()}"
+                if mqtt and mqtt.can_publish:
                     link_text += f"   Web(MQTT): {'gui thang' if (args.mqtt == 'on' or not esp_active) and mqtt.connected else ('qua ESP32' if esp_active else 'dang ket noi...')}"
                 draw_hud(frame, res, fps, link_text, pts, mode, ident,
                          ident_engine.last_box if ident_engine else None)
@@ -464,6 +485,8 @@ def main() -> None:
             link.close()
         if mqtt:
             mqtt.close()
+        if tg:
+            tg.close()
         cap.release()
         cv2.destroyAllWindows()
         mode.close()

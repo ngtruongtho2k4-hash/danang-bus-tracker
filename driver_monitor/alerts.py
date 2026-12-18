@@ -14,24 +14,42 @@ ASLEEP, SLEEPY, NO_FACE = "ASLEEP", "SLEEPY", "NO_FACE"
 
 
 class MqttDirect:
-    def __init__(self, broker: str, port: int, prefix: str, bus_id: str):
+    def __init__(self, broker: str, port: int, prefix: str, bus_id: str, on_telemetry=None, publish: bool = True):
         import paho.mqtt.client as mqtt
 
         self.topic = f"{prefix}/driver/{bus_id}"
+        self.telemetry_topic = f"{prefix}/telemetry/{bus_id}"
+        self.on_telemetry = on_telemetry   # nhận vị trí GPS do ESP32 gửi (dùng cho cảnh báo Telegram)
+        self.can_publish = publish
         self.connected = False
         self._closing = False
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                                   client_id=f"danabus-laptop-{uuid.uuid4().hex[:8]}")
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect
+        self.client.on_message = self._on_message
         self.client.reconnect_delay_set(1, 10)
-        print(f"[MQTT] Kết nối {broker}:{port} (gửi thẳng lên web khi không có ESP32) ...")
+        print(f"[MQTT] Kết nối {broker}:{port}"
+              + (" (gửi thẳng lên web khi không có ESP32)" if publish else " (chỉ nhận vị trí GPS)") + " ...")
         self.client.connect_async(broker, port, keepalive=30)
         self.client.loop_start()
 
     def _on_connect(self, client, userdata, flags, reason_code, properties=None):
         self.connected = not reason_code.is_failure
         print(f"[MQTT] {'Đã kết nối' if self.connected else f'Lỗi kết nối: {reason_code}'} -> {self.topic}")
+        if self.connected and self.on_telemetry:
+            client.subscribe(self.telemetry_topic, qos=0)
+
+    def _on_message(self, client, userdata, msg):
+        if self.on_telemetry and msg.topic == self.telemetry_topic:
+            import json
+
+            try:
+                data = json.loads(msg.payload.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                return
+            if isinstance(data, dict):
+                self.on_telemetry(data)
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties=None):
         self.connected = False
@@ -39,7 +57,7 @@ class MqttDirect:
             print("[MQTT] Mất kết nối, đang thử lại...")
 
     def publish(self, payload: dict) -> bool:
-        if not self.connected:
+        if not self.connected or not self.can_publish:
             return False
         import json
 

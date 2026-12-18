@@ -5,6 +5,7 @@ Hệ thống gồm 3 phần chạy cùng nhau:
 1. **AI nhận diện tài xế** (`driver_monitor/`): Python chạy trên laptop. Dùng webcam và **model Random Forest của project DriverMonitoringAI** để phân loại tài xế **tỉnh táo / buồn ngủ / ngủ gục**, đồng thời **nhận diện danh tính** (ai đang lái, có phải người lạ không).
 2. **Thiết bị trên xe** (`esp32/`): ESP32 nhận trạng thái tài xế qua cáp USB, **bật còi cảnh báo**, đọc **GPS NEO-6M** và gửi lên MQTT.
 3. **Web** (`index.html`, `app.js`): bản đồ xe buýt realtime, tình trạng tài xế, cảnh báo, và **chỉ đường cho người dùng tới trạm gần nhất**.
+4. **Cảnh báo Telegram cho người quản lý**: tài xế ngủ gục hoặc người lạ ngồi ghế lái thì điện thoại quản lý nhận ngay ảnh chụp + vị trí xe; quản lý nhắn `/anh`, `/vitri`, `/trangthai`, `/homnay` để hỏi bot.
 
 ```
 Webcam ─▶ FaceMesh ─▶ model Random Forest ─▶ tỉnh táo / buồn ngủ / ngủ gục ─┐
@@ -16,6 +17,9 @@ Webcam ─▶ FaceMesh ─▶ model Random Forest ─▶ tỉnh táo / buồn ng
                                                      broker.emqx.io
                                                             ▼  MQTT (WebSocket 8084)
                   Web: bản đồ xe + tài xế + danh tính + chỉ đường ◀── vị trí điện thoại người dùng
+
+Laptop ── (ngủ gục / người lạ: ảnh + GPS) ──▶ Telegram Bot ──▶ điện thoại người quản lý
+       ◀── vị trí GPS (MQTT telemetry) ──── broker            ◀── lệnh /anh /vitri /trangthai /homnay
 ```
 
 Python chỉ nói chuyện với ESP32 qua cáp USB và không cần internet. Vì vậy còi vẫn cảnh báo được khi xe mất sóng.
@@ -112,6 +116,8 @@ Thử ngay:
 - **ngáp** (há miệng to hơn 0,8 giây): còi bíp 2 tiếng, web báo Buồn ngủ.
 - **người khác ngồi vào**: web báo **Người lạ đang lái**.
 
+Cảnh báo Telegram (tùy chọn, khoảng 5 phút cài đặt): tạo bot bằng @BotFather, copy `.env.example` thành `.env`, dán token, rồi chạy `python notify_setup.py`. Xem mục 4 trong [driver_monitor/README.md](driver_monitor/README.md).
+
 ---
 
 ## 4. Web
@@ -191,15 +197,33 @@ Theo dõi bằng **MQTTX**: kết nối `broker.emqx.io:1883`, rồi subscribe `
 | Nhắm mắt 2 giây | Còi kêu dồn dập. Web: banner đỏ **Tài xế đang ngủ gục** + âm thanh |
 | Mở mắt 3 giây | Còi tắt. Web: trạng thái hạ về Buồn ngủ hoặc Tỉnh táo |
 | Ngáp (há to hơn 0,8 giây) | Còi bíp 2 tiếng. Web: **Buồn ngủ** (vàng), "Kết quả mô hình AI": Ngáp |
-| Người chưa đăng ký ngồi vào | Web: **Người lạ đang lái** (đỏ) + thông báo. Còi không kêu |
+| Người chưa đăng ký ngồi vào | Web: **Người lạ đang lái** (đỏ) + thông báo. Còi không kêu. Telegram: tin "Người lạ" kèm ảnh |
+| (Có cấu hình Telegram) Nhắm mắt 2 giây | Điện thoại quản lý nhận ảnh + vị trí trong 1–3 giây; mở mắt thì bot báo "Đã tỉnh lại" |
 | Rút cáp ESP32, Python vẫn chạy | Laptop tự kêu bíp; web vẫn nhận kết quả, nguồn "AI trên laptop (gửi thẳng)" |
 | Tắt chương trình Python | Sau 5 giây còi tắt. Web: "Mất tín hiệu camera" |
 | Rút điện ESP32 | Web: "Thiết bị xe Offline", marker xe chuyển xám "Mất tín hiệu" |
 | Điện thoại mở link Pages, bấm "Tìm trạm gần tôi" | Thấy đường đi bộ tới trạm gần nhất, ETA xe, chỉ dẫn từng bước |
 
+## Kịch bản demo trước hội đồng (khoảng 5 phút)
+
+Chuẩn bị: laptop phát/bắt **hotspot điện thoại riêng** (Wi-Fi phòng bảo vệ thường chặn MQTT). Mở sẵn web trên điện thoại hoặc máy chiếu, và mở sẵn Telegram. Chạy `python driver_monitor.py` trước khi bắt đầu.
+
+1. **Giới thiệu kiến trúc** bằng sơ đồ ở đầu file (camera → AI → ESP32 → còi → MQTT → web + Telegram).
+2. **Nhận diện tài xế**: ngồi vào camera. Web hiện **Đã xác thực** + tên; Telegram nhận "Tài xế nhận ca".
+3. **Ngáp**: còi bíp 2 tiếng, web chuyển vàng **Buồn ngủ**, khoảng 2 giây sau tự về **Tỉnh táo**.
+4. **Nhắm mắt 2 giây**: còi kêu dồn dập, web hiện banner đỏ, **điện thoại nhận ảnh + vị trí xe**. Đưa điện thoại cho hội đồng xem. Mở mắt: bot báo "Đã tỉnh lại sau … s".
+5. **Người lạ**: mời một bạn khác ngồi vào. Web báo **Người lạ đang lái**, Telegram nhận ảnh người đó.
+6. **Quản lý hỏi bot**: nhắn `/anh` (ảnh camera ngay lúc đó), `/vitri` (ghim bản đồ), `/homnay` (điểm an toàn của ca).
+7. **Người đi xe buýt**: trên điện thoại bấm **Tìm trạm gần tôi**, xem đường đi bộ và thời gian xe tới.
+8. **Độ tin cậy**: rút cáp ESP32. Laptop tự bíp, web vẫn cập nhật; cắm lại thì tự kết nối lại.
+
+Dự phòng: quay sẵn video toàn bộ kịch bản trên, phòng khi mạng ở phòng bảo vệ không ổn định.
+
 ## Lưu ý khi đưa vào dùng thật
 - Broker public phù hợp để demo. Khi dùng thật nên chuyển sang broker riêng có TLS và mật khẩu (ví dụ EMQX Cloud Serverless).
 - Ảnh tài xế trong `assets/drivers/` sẽ công khai khi đưa lên GitHub Pages (hiện chỉ đưa `driver-1.jpg`).
 - Dữ liệu khuôn mặt đã đăng ký (`driver_monitor/drivers/registry.json`) là dữ liệu sinh trắc học: chỉ để trên laptop, không đưa lên GitHub. MQTT chỉ gửi mã, tên và % giống.
+- Token bot Telegram nằm trong `driver_monitor/.env`, không đưa lên GitHub. Bot chỉ trả lời người có chat id trong `.env`; ảnh tài xế chỉ gửi vào Telegram của quản lý.
+- Hướng phát triển: lưu lịch sử cảnh báo lên cloud (ví dụ Supabase/Firebase) để làm trang thống kê theo tài xế và theo ngày.
 - Model Random Forest hiện được train bằng dữ liệu của **1 người**. Nên thu thêm dữ liệu của nhiều tài xế (xem `driver_monitor/training/`) để model chính xác hơn.
 - Nên dùng camera hồng ngoại (IR) để nhận diện được khi lái xe ban đêm.
