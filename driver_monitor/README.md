@@ -22,16 +22,21 @@ Webcam ─▶ YuNet + SFace (mỗi 1 s) ─▶ so với tài xế đã đăng k�
 | Tài xế làm gì | Trạng thái | Còi ESP32 | Web |
 |---|---|---|---|
 | Lái bình thường | Tỉnh táo | tắt | thẻ xanh |
-| Ngáp: miệng há to liên tục ≥ 1,2 giây | Buồn ngủ | 2 tiếng bíp, lặp lại mỗi 2 giây | thẻ vàng |
-| Ngáp 2 lần trong 2 phút | Buồn ngủ (giữ trạng thái) | như trên | thẻ vàng |
-| Nhắm mắt nhiều (PERCLOS ≥ 15 %) hoặc chớp mắt chậm ≥ 3 lần/phút | Buồn ngủ | như trên | thẻ vàng |
+| Ngáp: miệng há to liên tục ≥ 0,8 giây | Buồn ngủ | 2 tiếng bíp, lặp lại mỗi 2 giây | thẻ vàng |
+| Nhắm mắt chập chờn: tổng thời gian nhắm ≥ 25 % trong 15 giây gần nhất (PERCLOS) | Buồn ngủ | như trên | thẻ vàng |
 | **Nhắm mắt liên tục ≥ 2 giây** | **Ngủ gục** | kêu dồn dập | banner đỏ + âm thanh |
-| Gục đầu xuống ≥ 20° trong ≥ 2 giây | Ngủ gục | kêu dồn dập | banner đỏ |
+| Gục đầu xuống ≥ 20° **và nhắm mắt** trong ≥ 2 giây (mắt vẫn mở: ≥ 6 giây) | Ngủ gục | kêu dồn dập | banner đỏ |
 | Quay đi hoặc che camera | Không thấy mặt | 1 tiếng bíp mỗi 3 giây (sau 3 giây) | thẻ tím |
 | Người chưa đăng ký ngồi vào | (giữ nguyên trạng thái) | không kêu | **Người lạ đang lái** (đỏ) |
 | Tắt chương trình / rút cáp USB | Mất camera | tắt sau 5 giây | "Mất tín hiệu camera" |
 
-Các mốc thời gian **2,0 giây** (nhắm mắt) và **1,2 giây** (ngáp) lấy đúng từ `detect.py` của project gốc.
+Mốc **2,0 giây** nhắm mắt lấy từ `detect.py` của project gốc. Khi tài xế trở lại bình thường, trạng thái về **Tỉnh táo sau khoảng 2 giây**.
+
+Trạng thái phản ánh việc tài xế đang làm *ngay lúc này*:
+- Số lần ngáp vẫn được đếm và hiện trên web, nhưng không giữ "Buồn ngủ" lâu hơn.
+- Các luật cửa sổ dài (ngáp 2 lần/2 phút, chớp mắt chậm/phút, PERCLOS 60 giây) đã bỏ khỏi chế độ AI. Trong log chạy thật, chúng giữ "Buồn ngủ" thêm 46–62 giây sau khi tài xế đã tỉnh.
+- Cúi đầu mà mắt vẫn mở (ví dụ nhìn điện thoại) cần 6 giây mới báo, vì trong log thật đây là nguồn báo nhầm "Gục đầu" nhiều nhất.
+- Thông số nằm trong hàm `rf_config()` của [detector.py](detector.py).
 
 ---
 
@@ -165,10 +170,11 @@ python driver_monitor.py --no-serial
 |---|---|---|
 | 1 | Chạy `driver_monitor.py`, nhìn thẳng camera | Cửa sổ camera: **TINH TAO** xanh, "Tai xe: ... khop 80-95%". Web, tab Tài xế: **Đã xác thực** + tên |
 | 2 | Nói chuyện, cười | Vẫn **Tỉnh táo**. Nhãn AI có thể nhảy sang "ngap", nhưng kiểm tra chéo chặn lại |
-| 3 | Ngáp thật, há to ≥ 1,2 giây | **BUON NGU** vàng, còi bíp 2 tiếng; web vàng, mục "Kết quả mô hình AI" ghi Ngáp |
+| 3 | Ngáp thật, há to ≥ 1 giây | **BUON NGU** vàng, còi bíp 2 tiếng; web vàng, mục "Kết quả mô hình AI" ghi Ngáp |
 | 4 | Nhắm mắt 2 giây | **NGU GUC** đỏ, còi kêu dồn dập; web hiện banner đỏ trong vòng dưới 2 giây |
-| 5 | Mở mắt 3 giây | Còi tắt, trạng thái hạ mức |
-| 6 | Cúi gục đầu 2 giây | **NGU GUC**. Nếu không báo: bấm `P` rồi thử lại |
+| 5 | Mở mắt, ngồi bình thường | Khoảng 2 giây sau: còi tắt, về **TINH TAO** |
+| 6 | Cúi gục đầu **và nhắm mắt** 2 giây | **NGU GUC**. Nếu không báo: bấm `P` rồi thử lại |
+| 6b | Nhìn xuống bàn phím/điện thoại 3 giây, mắt mở | Vẫn **TINH TAO** (cúi ≥ 6 giây mới báo) |
 | 7 | Quay mặt đi 4 giây | **KHONG THAY MAT**, còi bíp thưa |
 | 8 | Một người chưa đăng ký ngồi vào | Khung mặt đỏ "NGUOI LA"; web báo **Người lạ đang lái** |
 | 9 | Rút cáp ESP32 | Laptop tự bíp khi cảnh báo; web vẫn cập nhật (nguồn: laptop) |

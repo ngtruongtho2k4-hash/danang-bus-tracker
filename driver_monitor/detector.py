@@ -32,24 +32,27 @@ class Config:
     asleep_eyes_closed_s: float = 1.5   # nhắm mắt liên tục >= 1.5 s -> ngủ gục
     head_down_deg: float = 20.0         # cúi đầu thấp hơn tư thế chuẩn >= 20 độ
     asleep_head_down_s: float = 2.0     # ... trong >= 2 s -> ngủ gục
+    head_down_open_eyes_s: float | None = None  # đặt giá trị: cúi đầu mà mắt vẫn mở cần lâu hơn (nhìn điện thoại)
 
     perclos_window_s: float = 60.0
     perclos_min_data_s: float = 10.0
     perclos_sleepy: float = 0.15        # >= 15% thời gian nhắm mắt -> buồn ngủ
+    perclos_cap_long_closures: bool = False  # True: phần nhắm quá asleep_eyes_closed_s không cộng vào PERCLOS
 
     yawn_jaw_open: float = 0.60         # blendshape jawOpen (0..1)
     yawn_mar: float = 0.60              # dự phòng khi không có blendshape
     yawn_min_s: float = 1.2
     yawn_window_s: float = 120.0
-    yawn_sleepy_count: int = 2
+    yawn_sleepy_count: int = 2          # 0 = tắt luật "ngáp nhiều lần"
     sleepy_while_yawning: bool = False  # True: đang ngáp (>= yawn_min_s) là cảnh báo buồn ngủ ngay
 
     slow_blink_min_s: float = 0.40
     slow_blink_window_s: float = 60.0
-    slow_blink_sleepy_count: int = 3
+    slow_blink_sleepy_count: int = 3    # 0 = tắt luật "chớp mắt chậm"
 
     recover_hold_s: float = 3.0         # cần 3 s ổn định mới hạ mức cảnh báo
     no_face_after_s: float = 1.0
+    gap_tolerance_s: float = 0.0        # bỏ qua chớp nhoáng ngắn hơn mức này khi đo nhắm mắt / há miệng
 
 
 @dataclass
@@ -65,13 +68,27 @@ class FaceObservation:
 
 
 def rf_config() -> Config:
-    """Thông số cho model Random Forest (theo detect.py của project DriverMonitoringAI)."""
+    """Thông số cho model Random Forest, ưu tiên phản hồi nhanh.
+
+    Trạng thái phản ánh việc tài xế đang làm *bây giờ*: không dùng các luật cửa sổ dài
+    (ngáp 2 lần/2 phút, chớp chậm/phút, PERCLOS 60 s) vì chúng giữ "Buồn ngủ" tới 1-2 phút
+    sau khi tài xế đã tỉnh (đo được trong log thật: 46-62 s).
+    """
     return Config(
         calibrate=False,
         calib_seconds=3.0,              # chỉ dùng để lấy tư thế đầu chuẩn, không chặn cảnh báo
-        asleep_eyes_closed_s=2.0,       # DROWSY_TIME = 2.0
-        yawn_min_s=1.2,                 # YAWNING_TIME = 1.2
+        asleep_eyes_closed_s=2.0,       # DROWSY_TIME = 2.0 của detect.py
+        yawn_min_s=0.8,                 # ngáp thật kéo dài 3-6 s; fusion đã yêu cầu miệng há to thật
         sleepy_while_yawning=True,
+        yawn_sleepy_count=0,
+        slow_blink_sleepy_count=0,
+        perclos_window_s=15.0,
+        perclos_min_data_s=10.0,
+        perclos_sleepy=0.25,
+        perclos_cap_long_closures=True,  # 1 lần nhắm lâu đã báo Ngủ gục, không kéo dài Buồn ngủ sau đó
+        recover_hold_s=1.5,
+        gap_tolerance_s=0.25,
+        head_down_open_eyes_s=6.0,
     )
 
 
@@ -109,6 +126,8 @@ class DrowsinessDetector:
         self._last_t: float | None = None
         self._closed_samples: deque[tuple[float, float, bool]] = deque()  # (t, dt, closed)
         self._closed_since: float | None = None
+        self._closed_last: float | None = None
+        self._mouth_last: float | None = None
         self._head_down_since: float | None = None
         self._mouth_open_since: float | None = None
         self._yawn_counted = False
@@ -186,6 +205,10 @@ class DrowsinessDetector:
         # Ngáp: miệng mở rộng liên tục >= 1.2 s (nói chuyện không mở lâu như vậy)
         yawning = False
         if mouth_open:
+            self._mouth_last = t
+        elif self._mouth_open_since is not None and t - self._mouth_last <= cfg.gap_tolerance_s:
+            mouth_open = True  # khung nhiễu ngắn giữa lúc ngáp: không đếm lại từ đầu
+        if mouth_open:
             if self._mouth_open_since is None:
                 self._mouth_open_since = t
             if t - self._mouth_open_since >= cfg.yawn_min_s:
@@ -202,18 +225,24 @@ class DrowsinessDetector:
 
         # Thời gian nhắm liên tục + chớp mắt chậm
         if counts_as_closed:
+            self._closed_last = t
+        elif (self._closed_since is not None and not (yawning or mouth_open)
+              and t - self._closed_last <= cfg.gap_tolerance_s):
+            counts_as_closed = True  # khung nhiễu "mở mắt" ngắn: vẫn tính đang nhắm
+        if counts_as_closed:
             if self._closed_since is None:
                 self._closed_since = t
         else:
             if self._closed_since is not None:
-                dur = t - self._closed_since
+                dur = self._closed_last - self._closed_since
                 if cfg.slow_blink_min_s <= dur < cfg.asleep_eyes_closed_s:
                     self._slow_blink_times.append(t)
             self._closed_since = None
         closed_for = (t - self._closed_since) if self._closed_since is not None else 0.0
 
         # PERCLOS: tỷ lệ thời gian nhắm mắt trong 60 s gần nhất
-        self._closed_samples.append((t, dt, counts_as_closed))
+        in_perclos = counts_as_closed and not (cfg.perclos_cap_long_closures and closed_for >= cfg.asleep_eyes_closed_s)
+        self._closed_samples.append((t, dt, in_perclos))
         while self._closed_samples and self._closed_samples[0][0] < t - cfg.perclos_window_s:
             self._closed_samples.popleft()
         total = sum(s[1] for s in self._closed_samples)
@@ -243,20 +272,23 @@ class DrowsinessDetector:
         if closed_for >= cfg.asleep_eyes_closed_s:
             raw = ASLEEP
             reasons.append(f"Nhắm mắt {closed_for:.1f}s")
-        if head_down_for >= cfg.asleep_head_down_s:
+        need_down = cfg.asleep_head_down_s
+        if cfg.head_down_open_eyes_s is not None and not counts_as_closed:
+            need_down = cfg.head_down_open_eyes_s  # mắt vẫn mở: thường là nhìn xuống, không phải gục
+        if head_down_for >= need_down:
             raw = ASLEEP
             reasons.append(f"Gục đầu {head_down_for:.1f}s")
         if raw != ASLEEP:
             if perclos >= cfg.perclos_sleepy:
                 raw = SLEEPY
                 reasons.append(f"PERCLOS {perclos * 100:.0f}%")
-            if len(self._yawn_times) >= cfg.yawn_sleepy_count:
+            if cfg.yawn_sleepy_count and len(self._yawn_times) >= cfg.yawn_sleepy_count:
                 raw = SLEEPY
                 reasons.append(f"Ngáp {len(self._yawn_times)} lần/2 phút")
             elif cfg.sleepy_while_yawning and yawning:
                 raw = SLEEPY
                 reasons.append("Đang ngáp")
-            if len(self._slow_blink_times) >= cfg.slow_blink_sleepy_count:
+            if cfg.slow_blink_sleepy_count and len(self._slow_blink_times) >= cfg.slow_blink_sleepy_count:
                 raw = SLEEPY
                 reasons.append(f"Chớp mắt chậm {len(self._slow_blink_times)} lần/phút")
 

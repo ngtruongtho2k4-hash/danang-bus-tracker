@@ -109,7 +109,7 @@ python driver_monitor.py                                          # nhớ ĐÓNG
 
 Thử ngay:
 - **nhắm mắt 2 giây**: còi kêu dồn dập, web hiện banner đỏ.
-- **ngáp** (há miệng to hơn 1,2 giây): còi bíp 2 tiếng, web báo Buồn ngủ.
+- **ngáp** (há miệng to hơn 0,8 giây): còi bíp 2 tiếng, web báo Buồn ngủ.
 - **người khác ngồi vào**: web báo **Người lạ đang lái**.
 
 ---
@@ -190,7 +190,7 @@ Theo dõi bằng **MQTTX**: kết nối `broker.emqx.io:1883`, rồi subscribe `
 | Chạy `driver_monitor.py`, nhìn camera | Web, tab Tài xế: **Tỉnh táo** (xanh), thẻ "Nhận diện khuôn mặt" **Đã xác thực** + tên |
 | Nhắm mắt 2 giây | Còi kêu dồn dập. Web: banner đỏ **Tài xế đang ngủ gục** + âm thanh |
 | Mở mắt 3 giây | Còi tắt. Web: trạng thái hạ về Buồn ngủ hoặc Tỉnh táo |
-| Ngáp (há to hơn 1,2 giây) | Còi bíp 2 tiếng. Web: **Buồn ngủ** (vàng), "Kết quả mô hình AI": Ngáp |
+| Ngáp (há to hơn 0,8 giây) | Còi bíp 2 tiếng. Web: **Buồn ngủ** (vàng), "Kết quả mô hình AI": Ngáp |
 | Người chưa đăng ký ngồi vào | Web: **Người lạ đang lái** (đỏ) + thông báo. Còi không kêu |
 | Rút cáp ESP32, Python vẫn chạy | Laptop tự kêu bíp; web vẫn nhận kết quả, nguồn "AI trên laptop (gửi thẳng)" |
 | Tắt chương trình Python | Sau 5 giây còi tắt. Web: "Mất tín hiệu camera" |

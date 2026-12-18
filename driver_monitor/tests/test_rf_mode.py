@@ -52,18 +52,53 @@ class RFTimingTest(unittest.TestCase):
     def test_yawn_is_sleepy_then_recovers(self):
         r = Runner()
         r.run(5, lambda: obs())
-        self.assertEqual(r.run(1.0, lambda: obs(yawn=True)).state, AWAKE)
-        self.assertEqual(r.run(0.4, lambda: obs(yawn=True)).state, SLEEPY)
-        self.assertEqual(r.run(2.0, lambda: obs()).state, SLEEPY)   # giữ 3 s chống nhấp nháy
-        self.assertEqual(r.run(1.5, lambda: obs()).state, AWAKE)
+        self.assertEqual(r.run(0.7, lambda: obs(yawn=True)).state, AWAKE)
+        self.assertEqual(r.run(0.2, lambda: obs(yawn=True)).state, SLEEPY)    # ngáp 0,8 s -> Buồn ngủ
+        self.assertEqual(r.run(1.2, lambda: obs()).state, SLEEPY)             # giữ 1,5 s chống nhấp nháy
+        self.assertEqual(r.run(0.8, lambda: obs()).state, AWAKE)              # ~2 s sau khi hết ngáp
 
-    def test_two_yawns_keep_sleepy(self):
+    def test_repeated_yawns_recover_fast(self):
+        # Log thật: sau vài lần ngáp, "Buồn ngủ" bị giữ 46-62 s. Giờ phải về Tỉnh táo trong ~2 s.
         r = Runner()
         r.run(5, lambda: obs())
-        r.run(1.5, lambda: obs(yawn=True))
+        for _ in range(4):
+            r.run(3, lambda: obs(yawn=True))
+            r.run(4, lambda: obs())
+        self.assertEqual(r.res.state, AWAKE)
+        self.assertEqual(r.res.yawns, 4)                                     # vẫn đếm để hiện trên web
+
+    def test_asleep_recovers_fast(self):
+        # Nhắm mắt 6 s (Ngủ gục) rồi mở: PERCLOS không được giữ "Buồn ngủ" thêm hàng chục giây
+        r = Runner()
+        r.run(15, lambda: obs())
+        self.assertEqual(r.run(6, lambda: obs(closed=True)).state, ASLEEP)
+        self.assertEqual(r.run(1.0, lambda: obs()).state, ASLEEP)
+        self.assertEqual(r.run(1.0, lambda: obs()).state, AWAKE)
+
+    def test_microsleeps_are_sleepy(self):
+        # Nhắm 1,5 s mỗi 4 s (chưa tới 2 s nên không phải Ngủ gục) -> PERCLOS cao -> Buồn ngủ
+        r = Runner()
         r.run(5, lambda: obs())
-        r.run(1.5, lambda: obs(yawn=True))
-        self.assertEqual(r.run(10, lambda: obs()).state, SLEEPY)  # 2 lần ngáp / 2 phút
+        for _ in range(4):
+            r.run(1.5, lambda: obs(closed=True))
+            r.run(2.5, lambda: obs())
+        self.assertEqual(r.res.state, SLEEPY)
+        r.run(20, lambda: obs())
+        self.assertEqual(r.res.state, AWAKE)
+
+    def test_flicker_does_not_restart_timers(self):
+        # Khung nhiễu "mở mắt" 0,1 s giữa lúc nhắm không làm đếm lại 2 s
+        r = Runner()
+        r.run(5, lambda: obs())
+        r.run(1.2, lambda: obs(closed=True))
+        r.run(0.1, lambda: obs())
+        self.assertEqual(r.run(0.8, lambda: obs(closed=True)).state, ASLEEP)
+        # tương tự cho ngáp
+        r2 = Runner()
+        r2.run(5, lambda: obs())
+        r2.run(0.5, lambda: obs(yawn=True))
+        r2.run(0.1, lambda: obs())
+        self.assertEqual(r2.run(0.3, lambda: obs(yawn=True)).state, SLEEPY)
 
     def test_no_face(self):
         r = Runner()
@@ -74,7 +109,14 @@ class RFTimingTest(unittest.TestCase):
         r = Runner()
         r.run(4, lambda: obs(pitch=-8.0))                 # tư thế chuẩn hơi cúi -8°
         self.assertEqual(r.run(1.0, lambda: obs(pitch=-15.0)).state, AWAKE)  # cúi thêm 7° vẫn ổn
-        self.assertEqual(r.run(2.2, lambda: obs(pitch=-32.0)).state, ASLEEP)  # cúi thêm 24° > 2 s
+        self.assertEqual(r.run(2.2, lambda: obs(pitch=-32.0, closed=True)).state, ASLEEP)  # gục + nhắm > 2 s
+
+    def test_looking_down_with_open_eyes(self):
+        # Log thật: nhìn xuống (mắt mở) bị báo "Gục đầu" 9 lần. Mắt mở cần cúi >= 6 s.
+        r = Runner()
+        r.run(4, lambda: obs())
+        self.assertEqual(r.run(3, lambda: obs(pitch=-30.0)).state, AWAKE)
+        self.assertEqual(r.run(3.2, lambda: obs(pitch=-30.0)).state, ASLEEP)
 
 
 class FusionTest(unittest.TestCase):
