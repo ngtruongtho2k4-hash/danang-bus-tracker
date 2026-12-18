@@ -2,20 +2,24 @@
 
 Hệ thống gồm 3 phần chạy cùng nhau:
 
-1. **AI nhận diện tài xế** (`driver_monitor/`): Python chạy trên laptop, dùng webcam và MediaPipe để phân loại tài xế **tỉnh táo / buồn ngủ / ngủ gục**.
+1. **AI nhận diện tài xế** (`driver_monitor/`): Python chạy trên laptop. Dùng webcam và **model Random Forest của project DriverMonitoringAI** để phân loại tài xế **tỉnh táo / buồn ngủ / ngủ gục**, đồng thời **nhận diện danh tính** (ai đang lái, có phải người lạ không).
 2. **Thiết bị trên xe** (`esp32/`): ESP32 nhận trạng thái tài xế qua cáp USB, **bật còi cảnh báo**, đọc **GPS NEO-6M** và gửi lên MQTT.
 3. **Web** (`index.html`, `app.js`): bản đồ xe buýt realtime, tình trạng tài xế, cảnh báo, và **chỉ đường cho người dùng tới trạm gần nhất**.
 
 ```
-Webcam → Python (MediaPipe) ──USB Serial──▶ ESP32 ──▶ Còi
-                                              │  GPS NEO-6M
-                                              ▼  MQTT (TCP 1883)
-                                       broker.emqx.io
-                                              ▼  MQTT (WebSocket 8084)
-                  Web: bản đồ xe + tài xế + chỉ đường ◀── vị trí điện thoại người dùng
+Webcam ─▶ FaceMesh ─▶ model Random Forest ─▶ tỉnh táo / buồn ngủ / ngủ gục ─┐
+       └▶ YuNet + SFace (mỗi 1 s) ─▶ tài xế đã đăng ký / người lạ ──────────┤
+                                                                            ▼ USB Serial (JSON mỗi 0,5 s)
+                                                          ESP32 ──▶ Còi (nhịp theo trạng thái)
+                                                            │  GPS NEO-6M
+                                                            ▼  MQTT (TCP 1883)
+                                                     broker.emqx.io
+                                                            ▼  MQTT (WebSocket 8084)
+                  Web: bản đồ xe + tài xế + danh tính + chỉ đường ◀── vị trí điện thoại người dùng
 ```
 
 Python chỉ nói chuyện với ESP32 qua cáp USB và không cần internet. Vì vậy còi vẫn cảnh báo được khi xe mất sóng.
+Khi **không có ESP32**, laptop tự gửi kết quả thẳng lên web qua MQTT và tự kêu bíp, để vẫn demo được.
 
 ---
 
@@ -92,18 +96,21 @@ Nếu không gõ thêm lệnh nào, sau 5 giây còi tự tắt. Đây là cơ c
 
 ## 3. AI nhận diện tài xế (laptop)
 
-Xem chi tiết trong [driver_monitor/README.md](driver_monitor/README.md). Tóm tắt:
+Xem hướng dẫn từng bước (Windows) trong [driver_monitor/README.md](driver_monitor/README.md). Tóm tắt trên Windows PowerShell:
 
-```bash
+```powershell
 cd driver_monitor
-python3.12 -m venv .venv && source .venv/bin/activate
+py -3.11 -m venv .venv
+.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-python driver_monitor.py          # nhớ ĐÓNG Serial Monitor của Arduino IDE trước
+python enroll_driver.py --id TX-DN104 --name "Nguyễn Văn Hùng"   # đăng ký khuôn mặt (1 lần)
+python driver_monitor.py                                          # nhớ ĐÓNG Serial Monitor của Arduino IDE trước
 ```
 
-Ngồi nhìn thẳng camera 5 giây để chương trình hiệu chuẩn. Sau đó thử:
+Thử ngay:
 - **nhắm mắt 2 giây**: còi kêu dồn dập, web hiện banner đỏ.
-- **ngáp 2 lần**: còi bíp nhắc nhở.
+- **ngáp** (há miệng to hơn 1,2 giây): còi bíp 2 tiếng, web báo Buồn ngủ.
+- **người khác ngồi vào**: web báo **Người lạ đang lái**.
 
 ---
 
@@ -166,7 +173,7 @@ Tiền tố: `danabus/24srlo`
 | Topic | Chiều | Nội dung |
 |---|---|---|
 | `…/telemetry/bus-05` | ESP32 → web, mỗi 2 giây | `lat, lng, speed, heading, sats, hdop, rssi, source(gps/demo), driverState, …` |
-| `…/driver/bus-05` | ESP32 → web (retained) | `state, ear, perclos, yawns, eyesClosedMs, sinceMs, source` |
+| `…/driver/bus-05` | ESP32 → web (retained) | `state, ear, perclos, yawns, eyesClosedMs, sinceMs, source`, nhãn AI `label, conf`, danh tính `driverId, driverName, idScore` (`driverId = "UNKNOWN"` là người lạ). Khi không có ESP32, laptop gửi thẳng vào topic này với `source = "laptop"` |
 | `…/status/bus-05` | ESP32 → web (retained, LWT) | `online` / `offline` |
 | `…/alert/bus-05` | web → ESP32 | `{"s":"ASLEEP"}`: thử còi từ xa |
 
@@ -180,15 +187,19 @@ Theo dõi bằng **MQTTX**: kết nối `broker.emqx.io:1883`, rồi subscribe `
 |---|---|
 | Cấp điện ESP32 | Còi bíp 1 tiếng. Web: ô "Thiết bị xe" chuyển **Trực tuyến** |
 | GPS bắt được vệ tinh (ra ngoài trời) | Web: nhãn **Trực tiếp**, "ESP32 · GPS thật thời gian thực", số vệ tinh ≥ 4 |
-| Chạy `driver_monitor.py`, nhìn camera | Web, tab Tài xế: **Tỉnh táo** (xanh) |
+| Chạy `driver_monitor.py`, nhìn camera | Web, tab Tài xế: **Tỉnh táo** (xanh), thẻ "Nhận diện khuôn mặt" **Đã xác thực** + tên |
 | Nhắm mắt 2 giây | Còi kêu dồn dập. Web: banner đỏ **Tài xế đang ngủ gục** + âm thanh |
 | Mở mắt 3 giây | Còi tắt. Web: trạng thái hạ về Buồn ngủ hoặc Tỉnh táo |
-| Ngáp 2 lần trong 2 phút | Còi bíp nhắc. Web: **Buồn ngủ** (vàng) |
+| Ngáp (há to hơn 1,2 giây) | Còi bíp 2 tiếng. Web: **Buồn ngủ** (vàng), "Kết quả mô hình AI": Ngáp |
+| Người chưa đăng ký ngồi vào | Web: **Người lạ đang lái** (đỏ) + thông báo. Còi không kêu |
+| Rút cáp ESP32, Python vẫn chạy | Laptop tự kêu bíp; web vẫn nhận kết quả, nguồn "AI trên laptop (gửi thẳng)" |
 | Tắt chương trình Python | Sau 5 giây còi tắt. Web: "Mất tín hiệu camera" |
 | Rút điện ESP32 | Web: "Thiết bị xe Offline", marker xe chuyển xám "Mất tín hiệu" |
 | Điện thoại mở link Pages, bấm "Tìm trạm gần tôi" | Thấy đường đi bộ tới trạm gần nhất, ETA xe, chỉ dẫn từng bước |
 
 ## Lưu ý khi đưa vào dùng thật
 - Broker public phù hợp để demo. Khi dùng thật nên chuyển sang broker riêng có TLS và mật khẩu (ví dụ EMQX Cloud Serverless).
-- Ảnh tài xế trong `assets/drivers/` sẽ công khai khi đưa lên GitHub Pages.
+- Ảnh tài xế trong `assets/drivers/` sẽ công khai khi đưa lên GitHub Pages (hiện chỉ đưa `driver-1.jpg`).
+- Dữ liệu khuôn mặt đã đăng ký (`driver_monitor/drivers/registry.json`) là dữ liệu sinh trắc học: chỉ để trên laptop, không đưa lên GitHub. MQTT chỉ gửi mã, tên và % giống.
+- Model Random Forest hiện được train bằng dữ liệu của **1 người**. Nên thu thêm dữ liệu của nhiều tài xế (xem `driver_monitor/training/`) để model chính xác hơn.
 - Nên dùng camera hồng ngoại (IR) để nhận diện được khi lái xe ban đêm.

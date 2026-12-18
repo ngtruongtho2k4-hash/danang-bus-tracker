@@ -1,4 +1,9 @@
-mediapipe>=0.10.14
-opencv-python>=4.9
-numpy>=1.26
-pyserial>=3.5
+# Python 3.11 (giống máy đã train model). Cài: pip install -r requirements.txt
+mediapipe==0.10.21          # FaceMesh (giống lúc thu dữ liệu train) + Face Landmarker cho --engine rules
+scikit-learn==1.9.1         # BẮT BUỘC đúng bản đã train driver_rf.pkl
+numpy<2                     # mediapipe 0.10.21 cần numpy 1.x
+opencv-python>=4.9,<5       # camera + YuNet/SFace nhận diện danh tính
+pandas
+joblib
+pyserial>=3.5               # USB Serial tới ESP32
+paho-mqtt>=2.0              # gửi thẳng lên web khi không có ESP32

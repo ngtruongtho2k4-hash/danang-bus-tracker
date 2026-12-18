@@ -1,82 +1,227 @@
-# Driver Monitor: nhận diện tài xế buồn ngủ bằng webcam
+# AI giám sát tài xế (laptop)
 
-Chương trình chạy trên laptop. Nó đọc webcam, dùng **MediaPipe Face Landmarker** để lấy 478 điểm mốc trên khuôn mặt, rồi phân loại tài xế vào một trong ba mức:
+Chương trình dùng **model Random Forest của project DriverMonitoringAI** (`ai_model/driver_rf.pkl`) để:
 
-| Trạng thái | Điều kiện | Còi ESP32 |
-|---|---|---|
-| **Tỉnh táo** (`AWAKE`) | Không thỏa điều kiện nào bên dưới liên tục trong 3 giây | Tắt |
-| **Buồn ngủ** (`SLEEPY`) | PERCLOS ≥ 15 %, hoặc ngáp ≥ 2 lần trong 2 phút, hoặc chớp mắt chậm ≥ 3 lần trong 1 phút | 2 tiếng bíp mỗi 2 giây |
-| **Ngủ gục** (`ASLEEP`) | Nhắm mắt liên tục ≥ 1,5 giây, hoặc gục đầu ≥ 20° trong ≥ 2 giây | Kêu dồn dập |
-| Không thấy mặt (`NO_FACE`) | Không thấy khuôn mặt quá 1 giây | 1 tiếng bíp mỗi 3 giây (khi kéo dài quá 3 giây) |
+1. Nhận diện trạng thái tài xế từ khuôn mặt: **tỉnh táo / buồn ngủ / ngủ gục / không thấy mặt**.
+2. **Nhận diện danh tính**: ai đang lái, có phải người lạ không.
+3. Gửi kết quả cho **ESP32** qua cáp USB. ESP32 **kêu còi** và đưa kết quả lên **web**.
 
-Một số định nghĩa:
-- **EAR** (Eye Aspect Ratio): chiều cao mắt chia cho chiều rộng mắt. Mắt mở khoảng 0,25–0,30, mắt nhắm dưới 0,15.
-- **PERCLOS**: phần trăm thời gian mắt nhắm trong 60 giây gần nhất. Đây là chỉ số chuẩn trong nghiên cứu về buồn ngủ khi lái xe.
-- **Hiệu chuẩn**: trong 5 giây đầu, chương trình đo EAR và tư thế đầu của chính người ngồi trước camera. Ngưỡng nhắm mắt được đặt bằng 72 % EAR lúc mở, vì độ mở mắt mỗi người khác nhau.
-- **Chống báo nhầm**:
-  - Lúc ngáp mắt thường nheo lại, nên khoảng đó không tính là nhắm mắt.
-  - Nói chuyện chỉ mở miệng ngắn, không đủ 1,2 giây nên không bị tính là ngáp.
-  - Muốn hạ mức cảnh báo thì tình trạng tốt hơn phải giữ ổn định 3 giây.
-  - Tài xế đang ngủ gục mà gục hẳn ra khỏi khung hình thì vẫn giữ cảnh báo.
+```
+Webcam ─▶ FaceMesh ─▶ 5 đặc trưng (left_ear, right_ear, ear, mar, mean_ear) ─▶ Random Forest ─▶ alert / drowsy / yawning
+                                                                                          │ bỏ phiếu 10 khung
+                                                                                          ▼ kiểm tra chéo + thời gian
+                                                                          AWAKE / SLEEPY / ASLEEP / NO_FACE
+Webcam ─▶ YuNet + SFace (mỗi 1 s) ─▶ so với tài xế đã đăng ký ─▶ mã + tên + % giống, hoặc NGƯỜI LẠ
+                                    │
+                                    ▼ USB Serial, JSON mỗi 0,5 s
+                              ESP32 ─▶ còi ─▶ MQTT ─▶ web
+```
 
-## Cài đặt (chỉ làm một lần)
+## Kết quả mong đợi
 
-MediaPipe cần **Python 3.10–3.12**. Không dùng 3.14.
+| Tài xế làm gì | Trạng thái | Còi ESP32 | Web |
+|---|---|---|---|
+| Lái bình thường | Tỉnh táo | tắt | thẻ xanh |
+| Ngáp: miệng há to liên tục ≥ 1,2 giây | Buồn ngủ | 2 tiếng bíp, lặp lại mỗi 2 giây | thẻ vàng |
+| Ngáp 2 lần trong 2 phút | Buồn ngủ (giữ trạng thái) | như trên | thẻ vàng |
+| Nhắm mắt nhiều (PERCLOS ≥ 15 %) hoặc chớp mắt chậm ≥ 3 lần/phút | Buồn ngủ | như trên | thẻ vàng |
+| **Nhắm mắt liên tục ≥ 2 giây** | **Ngủ gục** | kêu dồn dập | banner đỏ + âm thanh |
+| Gục đầu xuống ≥ 20° trong ≥ 2 giây | Ngủ gục | kêu dồn dập | banner đỏ |
+| Quay đi hoặc che camera | Không thấy mặt | 1 tiếng bíp mỗi 3 giây (sau 3 giây) | thẻ tím |
+| Người chưa đăng ký ngồi vào | (giữ nguyên trạng thái) | không kêu | **Người lạ đang lái** (đỏ) |
+| Tắt chương trình / rút cáp USB | Mất camera | tắt sau 5 giây | "Mất tín hiệu camera" |
 
-```bash
-cd driver_monitor
-python3.12 -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+Các mốc thời gian **2,0 giây** (nhắm mắt) và **1,2 giây** (ngáp) lấy đúng từ `detect.py` của project gốc.
+
+---
+
+## 1. Cài đặt trên Windows (một lần)
+
+**1.1. Python 3.11**
+- Tải từ python.org (bản **3.11**, giống máy đã train model).
+- Lúc cài, tick **Add python.exe to PATH**.
+- Kiểm tra trong PowerShell: `py -3.11 --version`.
+
+**1.2. Tạo môi trường và cài thư viện**
+
+```powershell
+cd C:\đường-dẫn\danang-bus-tracker\driver_monitor
+py -3.11 -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-Lần chạy đầu, chương trình tự tải model `models/face_landmarker.task` (khoảng 3,6 MB).
+- PowerShell báo *"running scripts is disabled"*: chạy `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` rồi kích hoạt venv lại.
+- `requirements.txt` cố định **scikit-learn 1.9.1**. Phải đúng phiên bản này thì mới mở được file model `.pkl`.
 
-**macOS:** vào System Settings → Privacy & Security → **Camera** và bật quyền cho Terminal hoặc VS Code.
+**1.3. Driver USB cho ESP32**
+- Cắm ESP32, mở **Device Manager → Ports (COM & LPT)**, ghi lại tên cổng (vd `COM5`).
+- Không thấy cổng nào: cài driver **CP210x** (Silicon Labs) hoặc **CH340** (WCH), tùy chip USB trên board.
 
-## Chạy
+**1.4. Model nhận diện khuôn mặt**
+Lần chạy đầu, chương trình tự tải 2 file ONNX chính thức của OpenCV vào `models/` (khoảng 38 MB, cần internet một lần).
 
-1. Nạp firmware cho ESP32 và cắm cáp USB vào laptop.
-2. **Đóng Serial Monitor của Arduino IDE.** Một cổng Serial chỉ một chương trình mở được tại một thời điểm.
-3. Chạy lệnh:
-   ```bash
-   python driver_monitor.py                # tự dò cổng ESP32 (CP210x / CH340)
-   python driver_monitor.py --port /dev/cu.usbserial-0001   # chỉ định cổng
-   python driver_monitor.py --no-serial    # chỉ test camera, không cần ESP32
-   python driver_monitor.py --camera 1     # dùng webcam USB thứ hai
-   ```
-4. Ngồi nhìn thẳng camera 5 giây để chương trình hiệu chuẩn.
-
-Phím tắt trong cửa sổ:
-
-| Phím | Tác dụng |
-|---|---|
-| `Q` hoặc `ESC` | Thoát |
-| `C` | Hiệu chuẩn lại (khi đổi người lái hoặc đổi vị trí camera) |
-| `P` | Đảo chiều góc cúi đầu |
-
-**Kiểm tra góc cúi đầu:** sau khi hiệu chuẩn, cúi đầu xuống. Dòng "Cui dau" trên HUD phải hiện **số âm**. Nếu hiện số dương, bấm `P` (hoặc chạy lại với `--invert-pitch`).
-
-Mỗi lần trạng thái thay đổi, một dòng được ghi vào `logs/events_*.csv`. File này dùng được để làm báo cáo.
-
-## Giao thức gửi sang ESP32
-
-Chương trình gửi một dòng JSON mỗi 0,5 giây. Ngoài ra, mỗi khi trạng thái thay đổi thì gửi ngay một dòng, không chờ đủ 0,5 giây:
-
-```json
-{"s":"ASLEEP","perclos":34.5,"yawn":2,"closed":1800,"ear":0.112}
-```
-
-Nếu ESP32 không nhận được gì trong 5 giây, nó tự tắt còi và báo `CAM_OFFLINE` lên web. Vì vậy khi chương trình Python bị tắt, còi sẽ không kêu mãi.
-
-## Kiểm thử logic (không cần camera)
-
+### Cài trên macOS
 ```bash
-python -m unittest discover -s tests -v
+brew install python@3.11                  # nếu chưa có
+cd ~/Downloads/danang-bus-tracker/driver_monitor
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+- **Quyền camera:** lần đầu chạy, macOS hỏi quyền camera cho ứng dụng đang chạy lệnh (Cursor, VS Code hoặc Terminal), chọn **Allow**. Nếu lỡ bấm từ chối: vào **System Settings → Privacy & Security → Camera**, bật cho ứng dụng đó, rồi **thoát hẳn và mở lại** ứng dụng.
+- **Cổng ESP32:** chương trình tự tìm cổng. Muốn xem tên cổng thì chạy `ls /dev/cu.*`, thường là `/dev/cu.usbserial-XXXX` (chip CP210x) hoặc `/dev/cu.wchusbserial-XXXX` (chip CH340). Chỉ định bằng `--port /dev/cu.usbserial-0001`.
+- **Tiếng bíp** khi không có ESP32: dùng âm thanh hệ thống của macOS (`afplay`).
+- Các lệnh ở mục 2 và mục 3 giữ nguyên, chỉ thay `.venv\Scripts\Activate.ps1` bằng `source .venv/bin/activate`.
+
+---
+
+## 2. Đăng ký khuôn mặt tài xế
+
+```powershell
+python enroll_driver.py --id TX-DN104 --name "Nguyễn Văn Hùng"
 ```
 
-## Mẹo để nhận diện chính xác
+1. Một cửa sổ camera hiện ra. Ngồi đúng tư thế lái, nhìn vào camera.
+2. Bấm **SPACE**. Trong 5 giây, xoay đầu nhẹ sang trái, phải, lên, xuống. Chương trình chụp 15 khung hình.
+3. Thông báo *"Đã lưu 30 mẫu cho TX-DN104"* là xong.
 
-- Đặt camera ngang tầm mắt, cách mặt 50–80 cm, có đủ ánh sáng phía trước mặt.
-- Kính râm làm hỏng việc đo mắt. Kính cận thường thì vẫn dùng được.
-- Khi triển khai thật trên xe chạy ban đêm, nên dùng camera hồng ngoại (IR) kèm đèn LED IR 850 nm.
+Các lệnh khác:
+- Thêm mẫu ở điều kiện ánh sáng khác (khuyên dùng): chạy lại đúng lệnh trên, dữ liệu được cộng dồn.
+- Dùng ảnh có sẵn thay cho webcam: `python enroll_driver.py --id TX-DN105 --name "Trần Văn B" --images anh1.jpg anh2.jpg`
+- Xem danh sách: `python enroll_driver.py --list`
+- Xóa một tài xế: `python enroll_driver.py --remove TX-DN105`
+
+**Mã tài xế** (`--id`) nên trùng với danh sách trên web trong [`data/drivers.js`](../data/drivers.js), để web hiện đúng ảnh. Tài xế không có trong danh sách thì web hiện chữ cái đầu của tên.
+
+Dữ liệu khuôn mặt lưu ở `drivers/registry.json`. Đây là **dữ liệu sinh trắc học**: chỉ nằm trên laptop, đã được loại khỏi git, không gửi lên mạng. MQTT chỉ gửi mã, tên và % giống.
+
+---
+
+## 3. Chạy
+
+1. **Đóng Serial Monitor** của Arduino IDE. Một cổng COM chỉ một chương trình mở được tại một thời điểm.
+2. Cắm ESP32 vào laptop.
+3. Chạy:
+
+```powershell
+python driver_monitor.py              # tự tìm cổng ESP32
+python driver_monitor.py --port COM5  # chỉ định cổng nếu tự tìm sai
+```
+
+Log khi chạy đúng:
+
+```
+[AI] Engine: Random Forest (DriverMonitoringAI), kiểm tra chéo: on
+[FACE-ID] 1 tài xế đã đăng ký: TX-DN104 Nguyễn Văn Hùng
+[CAMERA] 1280x720  (tỉ lệ 1.78; model train ở 16:9, đã tự bù)
+[SERIAL] Đã mở COM5. Chờ ESP32 khởi động...
+  ESP32> [SERIAL] Ready
+[STATE] None -> AWAKE
+[FACE-ID] Nguyễn Văn Hùng (TX-DN104) khớp 0.86
+```
+
+**Cửa sổ camera** hiển thị:
+- thanh trạng thái phía trên, đổi màu theo mức;
+- khung mặt kèm tên và % giống;
+- nhãn của model AI và độ tin cậy;
+- các chỉ số EAR, PERCLOS, số lần ngáp, góc cúi đầu;
+- trạng thái kết nối ESP32 và web.
+
+**Phím tắt:**
+- `Q` hoặc `ESC`: thoát.
+- `C`: đặt lại.
+- `P`: đảo chiều góc cúi đầu (khi cúi xuống mà số hiện dương).
+
+**Nhật ký sự kiện** lưu ở `logs/events_*.csv`.
+
+### Khi không có ESP32
+```powershell
+python driver_monitor.py --no-serial
+```
+- Laptop **tự kêu bíp** (winsound), cùng nhịp với còi ESP32.
+- Laptop **gửi thẳng kết quả lên web** qua MQTT. Web ghi nguồn là "AI trên laptop (gửi thẳng)".
+- Hai chức năng này cũng tự bật khi ESP32 bị rút giữa chừng.
+
+### Các tùy chọn
+| Tùy chọn | Ý nghĩa |
+|---|---|
+| `--engine rules` | Dùng bộ luật EAR/PERCLOS (MediaPipe Face Landmarker) thay cho model Random Forest |
+| `--fusion off` | Dùng nguyên nhãn của model, tắt kiểm tra chéo (xem mục 5) |
+| `--no-id` | Tắt nhận diện danh tính |
+| `--id-threshold 0.6` | Ngưỡng giống khuôn mặt (mặc định 0,50). Người lạ bị nhận nhầm thì tăng lên |
+| `--mqtt off` / `--mqtt on` | Không gửi thẳng lên web / luôn gửi thẳng, kể cả khi có ESP32 |
+| `--beep off` / `--beep on` | Tắt / luôn bật tiếng bíp trên laptop |
+| `--prefix danabus/24srlo` | Tiền tố topic, phải trùng với firmware và web |
+| `--camera 1` | Chọn webcam khác (webcam USB rời) |
+| `--video file.mp4 --no-window` | Chạy thử bằng file video |
+
+---
+
+## 4. Các bước kiểm tra
+
+| # | Thao tác | Kết quả đúng |
+|---|---|---|
+| 1 | Chạy `driver_monitor.py`, nhìn thẳng camera | Cửa sổ camera: **TINH TAO** xanh, "Tai xe: ... khop 80-95%". Web, tab Tài xế: **Đã xác thực** + tên |
+| 2 | Nói chuyện, cười | Vẫn **Tỉnh táo**. Nhãn AI có thể nhảy sang "ngap", nhưng kiểm tra chéo chặn lại |
+| 3 | Ngáp thật, há to ≥ 1,2 giây | **BUON NGU** vàng, còi bíp 2 tiếng; web vàng, mục "Kết quả mô hình AI" ghi Ngáp |
+| 4 | Nhắm mắt 2 giây | **NGU GUC** đỏ, còi kêu dồn dập; web hiện banner đỏ trong vòng dưới 2 giây |
+| 5 | Mở mắt 3 giây | Còi tắt, trạng thái hạ mức |
+| 6 | Cúi gục đầu 2 giây | **NGU GUC**. Nếu không báo: bấm `P` rồi thử lại |
+| 7 | Quay mặt đi 4 giây | **KHONG THAY MAT**, còi bíp thưa |
+| 8 | Một người chưa đăng ký ngồi vào | Khung mặt đỏ "NGUOI LA"; web báo **Người lạ đang lái** |
+| 9 | Rút cáp ESP32 | Laptop tự bíp khi cảnh báo; web vẫn cập nhật (nguồn: laptop) |
+| 10 | Tắt chương trình | Sau 5 giây còi tắt; web hiện "Mất tín hiệu camera" |
+
+---
+
+## 5. Model AI và các điểm đã sửa
+
+**Model gốc:**
+- File `ai_model/driver_rf.pkl`, giữ nguyên.
+- Random Forest 300 cây, 3 nhãn: `alert`, `drowsy` (nhắm mắt), `yawning`.
+- 5 đặc trưng tính từ FaceMesh, giống hệt `training/collect_data.py`.
+- Độ chính xác trên dataset: 97,1 %.
+
+**Đã sửa: lỗi tỉ lệ khung hình**
+- Code gốc tính EAR/MAR trên tọa độ chuẩn hóa (0..1). Dữ liệu train thu ở 1280×720 (16:9), nhưng `detect.py` lại mở camera 640×480 (4:3).
+- Hậu quả: mọi đặc trưng bị lệch khoảng 25 %. Thử trên chính dataset, chỉ **54 %** khung hình tỉnh táo còn được đoán đúng (không lệch thì đạt 98 %).
+- Cách sửa trong `rf_engine.py`: quy điểm mốc về đúng hệ tọa độ lúc train, nên kết quả không còn phụ thuộc độ phân giải camera. Nếu sau này thu lại dữ liệu ở tỉ lệ khác, dùng `--train-aspect 4:3`.
+
+**Đã thêm: kiểm tra chéo** (`fusion.py`, tắt bằng `--fusion off`)
+- Model được train bằng dữ liệu của **1 người** nên ranh giới rất hẹp: miệng hé hơn khoảng 0,05 (nói chuyện, cười) đã bị đoán "yawning"; người mắt nhỏ bị đoán "drowsy".
+- Kết luận cuối cùng vì vậy phải thỏa **cả** nhãn của model **và** điều kiện vật lý:
+  - **Ngáp:** model nói ngáp **và** miệng thật sự há to (MAR ≥ 0,35). Miệng há rất to (MAR ≥ 0,6) thì luôn tính là ngáp.
+  - **Nhắm mắt:** model nói nhắm **và** mắt hẹp hơn 85 % mức mở bình thường của chính người đó (tự học khi chạy). Mắt hẹp dưới 60 % mức mở thì luôn tính là nhắm.
+
+**Nên làm để model tốt hơn:** thu thêm dữ liệu của nhiều người (xem `training/README.md`), sau đó train lại.
+
+---
+
+## 6. Xử lý sự cố
+
+| Hiện tượng | Cách xử lý |
+|---|---|
+| `[SERIAL] Không mở được COM5 ... Access is denied` | Đóng Serial Monitor hoặc Arduino IDE, rồi chạy lại |
+| `[CAMERA] Không mở được nguồn hình` | Đóng Zoom/Teams/Camera. Vào Settings → Privacy → Camera, cho phép ứng dụng desktop. Thử `--camera 1` |
+| Lỗi khi mở `driver_rf.pkl` (`InconsistentVersionWarning`, `ModuleNotFoundError`) | Cài lại đúng phiên bản: `pip install -r requirements.txt` |
+| Tỉnh táo mà vẫn hay báo Buồn ngủ | Ngồi đủ sáng, mặt đối diện camera; bấm `C` để học lại mức mắt mở |
+| Người lạ bị nhận là tài xế | Tăng `--id-threshold 0.6`; đăng ký thêm mẫu cho tài xế thật |
+| Tài xế thật bị báo người lạ | Đăng ký thêm mẫu ở đúng chỗ ngồi và ánh sáng lúc lái; hoặc giảm `--id-threshold 0.45` |
+| Web không đổi | Topic phải trùng `danabus/24srlo`; xem MQTTX có gói `driver/bus-05` không |
+| Không nghe tiếng bíp trên laptop | Chỉ kêu khi không có ESP32 (hoặc dùng `--beep on`); bật âm lượng hệ thống |
+
+## 7. Cấu trúc thư mục
+
+| Đường dẫn | Nội dung |
+|---|---|
+| `driver_monitor.py` | Chương trình chính |
+| `rf_engine.py` | Model Random Forest: đặc trưng giống code gốc + bù tỉ lệ khung + góc cúi đầu |
+| `fusion.py` | Kiểm tra chéo nhãn AI với độ mở mắt và miệng thật |
+| `detector.py` | Bộ máy trạng thái theo thời gian (dùng cho cả 2 engine) |
+| `face_id.py`, `enroll_driver.py` | Nhận diện danh tính, đăng ký khuôn mặt |
+| `serial_link.py`, `payloads.py`, `alerts.py` | Gửi ESP32; gửi MQTT trực tiếp; tiếng bíp trên laptop |
+| `ai_model/` | Model của project DriverMonitoringAI |
+| `training/` | Script thu dữ liệu và train lại, kèm dataset (chỉ có số liệu, không có ảnh) |
+| `tests/` | 24 test tự động: `python -m unittest discover -s tests -v` |

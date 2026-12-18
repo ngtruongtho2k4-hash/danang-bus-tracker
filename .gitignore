@@ -8,3 +8,8 @@ driver_monitor/logs/
 # Ảnh tài xế: chỉ công khai ảnh đang dùng trên web
 assets/drivers/*
 !assets/drivers/driver-1.jpg
+
+# Dữ liệu khuôn mặt đã đăng ký (sinh trắc học): chỉ để trên laptop
+driver_monitor/drivers/
+# Model tải tự động (YuNet/SFace/Face Landmarker) và model train lại
+driver_monitor/training/models/

@@ -169,6 +169,7 @@
               <span class="label">Tài xế</span>
               <strong id="driverName" class="driver-name">--</strong>
               <span id="driverCode" class="sub">--</span>
+              <span id="idBadge" class="id-badge hidden"></span>
               <div class="vehicle-meta">
                 <span id="licensePlate" class="plate">--</span>
                 <span class="swatch-wrap"><span id="vehicleColorSwatch" class="swatch"></span><span id="vehicleColorName">--</span></span>
@@ -197,6 +198,29 @@
           </section>
 
           <section class="card">
+            <h2 class="card-title">Nhận diện khuôn mặt</h2>
+            <div class="ident">
+              <div class="ident-photo" id="idPhoto"><img id="idPhotoImg" alt="" hidden /><span id="idInitials"><svg class="i"><use href="#i-scan"/></svg></span></div>
+              <div class="ident-info">
+                <span id="idChip" class="chip-st none">Chưa xác thực</span>
+                <strong id="idName">Chưa nhận diện</strong>
+                <span id="idCode" class="sub">Đăng ký tài xế: python enroll_driver.py</span>
+                <div class="bar"><div id="idScoreBar"></div></div>
+                <small id="idScoreText" class="sub">Độ giống khuôn mặt --</small>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2 class="card-title">Kết quả mô hình AI <span class="tag">Random Forest</span></h2>
+            <div class="ai-result">
+              <div id="aiLabel" class="ai-label none"><span class="ai-dot"></span><strong id="aiLabelText">Chưa có dữ liệu</strong></div>
+              <div class="bar"><div id="aiConfBar"></div></div>
+              <small id="aiConfText" class="sub">Nhãn từng khung hình (bỏ phiếu 10 khung) · độ tin cậy --</small>
+            </div>
+          </section>
+
+          <section class="card">
             <h2 class="card-title">Chỉ số từ camera AI</h2>
             <div class="metrics">
               <div class="metric">
@@ -214,12 +238,12 @@
               <div class="metric">
                 <span class="label">Số lần ngáp · 2 phút</span>
                 <strong id="mYawns">--</strong>
-                <small>Từ 2 lần là buồn ngủ</small>
+                <small>Đang ngáp hoặc 2 lần là buồn ngủ</small>
               </div>
               <div class="metric">
                 <span class="label">Đang nhắm mắt</span>
                 <strong id="mClosed">--</strong>
-                <small>Từ 1,5 giây là ngủ gục</small>
+                <small>Từ 2 giây là ngủ gục</small>
               </div>
             </div>
           </section>
@@ -402,6 +426,7 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js" crossorigin=""></script>
   <script src="data/routes.js"></script>
+  <script src="data/drivers.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

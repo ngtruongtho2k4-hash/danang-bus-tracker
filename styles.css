@@ -239,6 +239,34 @@ button.conn:hover { border-color: var(--line); }
 .state.noface .state-icon { color: var(--violet); }
 @keyframes alarm-bg { 50% { background: #9e101a; } }
 
+/* Nhận diện khuôn mặt + kết quả model AI */
+.ident { display: flex; gap: 14px; align-items: center; }
+.ident-photo { flex: none; width: 64px; height: 64px; border-radius: 16px; overflow: hidden; display: grid; place-items: center; background: var(--sunk); color: var(--muted); font-size: 22px; font-weight: 800; }
+.ident-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ident-photo [hidden] { display: none; }
+.ident-photo .i { width: 28px; height: 28px; }
+.ident-photo.known { background: var(--ok-soft); color: var(--ok); }
+.ident-photo.stranger { background: var(--bad-soft); color: var(--bad); }
+.ident-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.ident-info strong { font-size: 17px; font-weight: 800; }
+.chip-st { align-self: flex-start; font-size: 11.5px; font-weight: 700; padding: 2px 9px; border-radius: 999px; background: var(--sunk); color: var(--muted); }
+.chip-st.ok { background: var(--ok-soft); color: var(--ok); }
+.chip-st.bad { background: var(--bad-soft); color: var(--bad); }
+.bar > div.ok { background: var(--ok); }
+.bar > div.bad { background: var(--bad); }
+.tag { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--violet-soft); color: var(--violet); vertical-align: middle; margin-left: 6px; }
+.ai-result { display: flex; flex-direction: column; gap: 6px; }
+.ai-label { display: flex; align-items: center; gap: 10px; font-size: 18px; }
+.ai-label strong { font-weight: 800; }
+.ai-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
+.ai-label.alert .ai-dot { background: var(--ok); }
+.ai-label.drowsy .ai-dot { background: var(--bad); }
+.ai-label.yawning .ai-dot { background: var(--warn); }
+.id-badge { align-self: flex-start; margin-top: 4px; font-size: 11.5px; font-weight: 700; padding: 2px 9px; border-radius: 999px; }
+.id-badge.ok { background: var(--ok-soft); color: var(--ok); }
+.id-badge.bad { background: var(--bad-soft); color: var(--bad); }
+.id-badge.hidden { display: none; }
+
 .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .metric { background: var(--sunk); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 4px; }
 .metric strong { font-size: 22px; font-weight: 800; line-height: 1.2; }

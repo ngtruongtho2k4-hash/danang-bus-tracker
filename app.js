@@ -288,7 +288,8 @@
       trail: [],
       customAddress: null,
       // tài xế
-      driver: { state: null, since: 0, updatedAt: 0 },
+      driver: { state: null, since: 0, updatedAt: 0, label: null, conf: null },
+      identity: null, // { id, name, score, at } từ nhận diện khuôn mặt
     };
   });
 
@@ -436,6 +437,9 @@
   const driverFresh = (bus) => Date.now() - (bus.driver.updatedAt || 0) < OFFLINE_AFTER_MS;
 
   function effectiveDriverState(bus) {
+    const fromLaptop = bus.driver.source === "laptop";
+    // Laptop gửi thẳng (không có ESP32): vẫn hiển thị dù ESP32 offline; laptop dừng gửi -> mất camera
+    if (fromLaptop) return driverFresh(bus) ? bus.driver.state : "CAM_OFFLINE";
     if (bus.deviceOnline === false) return "DEVICE_OFFLINE";
     // Mất GPS/telemetry nhưng gói "driver" vẫn về đều -> ESP32 vẫn sống, vẫn hiện trạng thái tài xế
     if (bus.mode === "lost" && !driverFresh(bus)) return "DEVICE_OFFLINE";
@@ -598,16 +602,23 @@
     const routePill = $("routeBadgeLarge");
     routePill.textContent = bus.routeId;
     routePill.style.background = bus.route.color;
+    const idt = identityFresh(bus) ? bus.identity : null;
+    const verified = idt && idt.id !== "UNKNOWN";
+    const shownName = verified ? idt.name : bus.driverName;
+    const shownPhoto = (verified && ROSTER[idt.id]?.photo) || (verified ? avatarDataUri(idt.name) : bus.driverPhoto);
     const photoEl = $("driverPhoto");
-    if (photoEl.getAttribute("src") !== bus.driverPhoto) {
-      photoEl.setAttribute("src", bus.driverPhoto);
-      photoEl.setAttribute("alt", `Ảnh tài xế ${bus.driverName}`);
+    if (photoEl.getAttribute("src") !== shownPhoto) {
+      photoEl.setAttribute("src", shownPhoto);
+      photoEl.setAttribute("alt", `Ảnh tài xế ${shownName}`);
     }
+    const idBadge = $("idBadge");
+    idBadge.className = `id-badge ${!idt ? "hidden" : verified ? "ok" : "bad"}`;
+    idBadge.textContent = !idt ? "" : verified ? `Khớp khuôn mặt ${idt.score != null ? Math.round(idt.score * 100) + "%" : ""}` : "Người lạ đang lái";
     $("licensePlate").textContent = bus.plate;
     $("vehicleColorSwatch").style.background = bus.colorCss;
     $("vehicleColorName").textContent = bus.colorName;
-    $("driverName").textContent = bus.driverName;
-    $("driverCode").textContent = `Mã TX: ${bus.driverCode}`;
+    $("driverName").textContent = shownName;
+    $("driverCode").textContent = `Mã TX: ${verified ? idt.id : bus.driverCode}`;
     $("vehicleType").textContent = bus.vehicleType;
     const ds = DRIVER_META[effectiveDriverState(bus)];
     const mini = $("driverMiniState");
@@ -715,8 +726,11 @@
             yawns: num(d.yawns ?? d.yawn),
             eyesClosedMs: num(d.eyesClosedMs ?? d.closed),
             source: d.source || null,
+            label: d.label ?? d.lbl ?? null,
+            conf: num(d.conf ?? d.cf),
           }),
     };
+    if (!fromTelemetry) applyIdentity(bus, d);
     if (state !== prev) {
       bus.driver.since = Date.now() - (num(d.sinceMs) || 0);
       if (prev !== null || state !== "AWAKE") addTimeline(bus, prev, state);
@@ -731,6 +745,49 @@
     updateAlertState();
   }
 
+  const IDENTITY_FRESH_MS = 15000;
+  const ROSTER = window.DRIVER_ROSTER || {};
+  const identityFresh = (bus) => bus.identity && Date.now() - bus.identity.at < IDENTITY_FRESH_MS;
+
+  function applyIdentity(bus, d) {
+    const id = d.driverId ?? d.drv;
+    if (!id) return; // gói không có danh tính: giữ kết quả cũ tới khi hết hạn
+    const prevId = identityFresh(bus) ? bus.identity.id : null;
+    const roster = ROSTER[id];
+    bus.identity = {
+      id: String(id),
+      name: id === "UNKNOWN" ? "Người lạ" : String(d.driverName ?? d.dn ?? roster?.name ?? id),
+      score: (() => { const v = Number(d.idScore ?? d.ds); return Number.isFinite(v) ? v : null; })(),
+      at: Date.now(),
+    };
+    if (bus.identity.id === prevId) return;
+    if (bus.identity.id === "UNKNOWN") {
+      addEvent("asleep", `Người lạ ngồi ghế lái xe ${bus.plate}`, "Khuôn mặt không khớp tài xế đã đăng ký");
+      toast(`Cảnh báo: người lạ đang lái xe ${bus.plate}`);
+    } else {
+      addEvent("awake", `Xác thực tài xế: ${bus.identity.name}`, `${bus.identity.id}${bus.identity.score != null ? ` · giống ${Math.round(bus.identity.score * 100)}%` : ""}`);
+    }
+  }
+
+  const _avatarCache = new Map();
+  function avatarDataUri(name) {
+    if (!_avatarCache.has(name)) {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="152" height="152"><rect width="152" height="152" rx="32" fill="#0a6f86"/><text x="76" y="94" font-family="Arial,sans-serif" font-size="56" font-weight="700" fill="#fff" text-anchor="middle">${initialsOf(name)}</text></svg>`;
+      _avatarCache.set(name, "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg));
+    }
+    return _avatarCache.get(name);
+  }
+
+  function initialsOf(name) {
+    const parts = String(name || "?").trim().split(/\s+/);
+    return ((parts.length > 1 ? parts[parts.length - 2][0] : "") + parts[parts.length - 1][0]).toUpperCase();
+  }
+
+  function addEvent(cls, text, extra = "") {
+    timeline.unshift({ time: timeVi(), cls, text, extra });
+    if (timeline.length > 12) timeline.pop();
+  }
+
   function addTimeline(bus, prev, state) {
     const m = DRIVER_META[state];
     const extra = [];
@@ -739,6 +796,42 @@
     if (state === "ASLEEP" && bus.driver.eyesClosedMs) extra.push(`nhắm mắt ${(bus.driver.eyesClosedMs / 1000).toFixed(1)} s`);
     timeline.unshift({ time: timeVi(), cls: m.cls, text: `${prev ? DRIVER_META[prev].title + " → " : ""}${m.title}`, extra: extra.join(" · ") });
     if (timeline.length > 12) timeline.pop();
+  }
+
+  function renderIdentityCard(bus) {
+    const idt = bus.identity;
+    const fresh = identityFresh(bus);
+    const known = fresh && idt.id !== "UNKNOWN";
+    const stranger = fresh && idt.id === "UNKNOWN";
+    const chip = $("idChip");
+    chip.className = `chip-st ${known ? "ok" : stranger ? "bad" : "none"}`;
+    chip.textContent = known ? "Đã xác thực" : stranger ? "Người lạ đang lái" : "Chưa xác thực";
+    $("idName").textContent = known ? idt.name : stranger ? "Không khớp tài xế đã đăng ký" : idt ? `Lần cuối: ${idt.name}` : "Chưa nhận diện";
+    $("idCode").textContent = known ? `Mã TX: ${idt.id}` : stranger ? "Kiểm tra người ngồi ghế lái" : "Đăng ký tài xế: python enroll_driver.py";
+    const score = fresh ? idt.score : null;
+    const bar = $("idScoreBar");
+    bar.style.width = score != null ? `${Math.round(Math.max(0, Math.min(1, score)) * 100)}%` : "0%";
+    bar.className = known ? "ok" : stranger ? "bad" : "";
+    $("idScoreText").textContent = `Độ giống khuôn mặt ${score != null ? Math.round(score * 100) + "%" : "--"}`;
+    const photoBox = $("idPhoto");
+    photoBox.className = `ident-photo ${known ? "known" : stranger ? "stranger" : ""}`;
+    const img = $("idPhotoImg");
+    const photo = known ? ROSTER[idt.id]?.photo : null;
+    if (photo) {
+      if (img.getAttribute("src") !== photo) img.setAttribute("src", photo);
+      img.alt = `Ảnh ${idt.name}`;
+      img.hidden = false;
+      $("idInitials").hidden = true;
+    } else {
+      img.hidden = true;
+      const ini = $("idInitials");
+      ini.hidden = false;
+      const html = known ? esc(initialsOf(idt.name)) : stranger ? icon("user-x") : icon("scan");
+      if (ini._html !== html) {
+        ini.innerHTML = html;
+        ini._html = html;
+      }
+    }
   }
 
   function renderDriverPanel() {
@@ -757,7 +850,10 @@
     const sinceTxt = ALERT_STATES.includes(key) && d.since ? ` · từ ${timeVi(new Date(d.since))} (${formatAgo(Date.now() - d.since).replace(" trước", "")})` : "";
     $("driverStateSub").textContent = m.desc + sinceTxt;
     $("driverSourceTag").textContent =
-      d.source === "serial" ? "Nguồn: camera AI qua ESP32" : d.source === "mqtt" ? "Nguồn: lệnh MQTT" : d.source === "web-demo" ? "Nguồn: mô phỏng trên web" : "Nguồn: chưa có";
+      d.source === "serial" ? "Nguồn: camera AI qua ESP32"
+        : d.source === "laptop" ? "Nguồn: AI trên laptop (gửi thẳng, chưa qua ESP32)"
+        : d.source === "mqtt" ? "Nguồn: lệnh MQTT"
+        : d.source === "web-demo" ? "Nguồn: mô phỏng trên web" : "Nguồn: chưa có";
     $("driverTabDot").className = `tab-dot ${m.cls}`;
 
     const live = ALERT_STATES.includes(key);
@@ -768,6 +864,15 @@
     $("mPerclosBar").className = live && d.perclos >= 15 ? "warn" : "";
     $("mYawns").textContent = live && d.yawns != null ? `${d.yawns} lần` : "--";
     $("mClosed").textContent = live && d.eyesClosedMs != null ? (d.eyesClosedMs > 0 ? `${(d.eyesClosedMs / 1000).toFixed(1)} s` : "Mắt mở") : "--";
+
+    renderIdentityCard(bus);
+    const AI_LABELS = { alert: "Tỉnh táo", drowsy: "Nhắm mắt", yawning: "Ngáp" };
+    const lbl = live && d.label ? d.label : null;
+    $("aiLabel").className = `ai-label ${lbl || "none"}`;
+    $("aiLabelText").textContent = lbl ? `${AI_LABELS[lbl] || lbl} (${lbl})` : "Chưa có dữ liệu";
+    const conf = lbl && d.conf != null ? d.conf : null;
+    $("aiConfBar").style.width = conf != null ? `${Math.round(conf * 100)}%` : "0%";
+    $("aiConfText").textContent = `Nhãn từng khung hình (bỏ phiếu 10 khung) · độ tin cậy ${conf != null ? Math.round(conf * 100) + "%" : "--"}`;
 
     $("statSleepy").textContent = driverStats.sleepy;
     $("statAsleep").textContent = driverStats.asleep;
@@ -932,7 +1037,7 @@
     else if (kind === "driver") {
       const bus = findBus(busId || data.busId);
       // Gói driver mới (không phải gói retained cũ) chỉ có thể đến từ thiết bị đang chạy
-      if (!retained) bus.deviceOnline = true;
+      if (!retained && data.source !== "laptop") bus.deviceOnline = true;
       applyDriverUpdate(bus, data);
       appendMqttLog(`${bus.id}: tài xế ${data.state}${data.perclos != null ? ` · PERCLOS ${data.perclos}%` : ""}`);
     }

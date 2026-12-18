@@ -18,7 +18,10 @@
  * ---------------------------------------------------------------------------
  * GIAO THỨC USB SERIAL (115200 baud, mỗi lệnh 1 dòng, kết thúc bằng '\n'):
  *   JSON (khuyên dùng, Python gửi mỗi 0.5 giây = heartbeat):
- *     {"s":"ASLEEP","ear":0.12,"perclos":34.5,"yawn":2,"closed":1800}
+ *     {"s":"ASLEEP","ear":0.12,"perclos":34.5,"yawn":2,"closed":1800,
+ *      "lbl":"drowsy","cf":0.93,"drv":"TX-DN104","dn":"Nguyễn Văn Hùng","ds":0.82}
+ *     lbl/cf  = nhãn + độ tin cậy của model AI Random Forest
+ *     drv/dn/ds = danh tính khuôn mặt (mã, tên, độ giống); drv="UNKNOWN" là người lạ
  *   Text đơn giản (gõ tay trong Serial Monitor để test):
  *     AWAKE | SLEEPY | ASLEEP | NO_FACE
  *   Tương thích bản cũ: NORMAL/OK/OFF/0 = AWAKE, YAWNING = SLEEPY, DROWSY/ON/1 = ASLEEP
@@ -88,6 +91,7 @@ const char* DRIVER_NAME = "Nguyễn Văn Hùng";
 const unsigned long TELEMETRY_INTERVAL_MS   = 2000;
 const unsigned long DRIVER_PUBLISH_MS       = 2000;
 const unsigned long DRIVER_SIGNAL_TIMEOUT   = 5000;   // mất tín hiệu camera -> CAM_OFFLINE
+const unsigned long IDENTITY_FRESH_MS       = 10000;  // danh tính khuôn mặt còn hiệu lực trong 10 s
 const unsigned long NO_FACE_BEEP_AFTER_MS   = 3000;
 const unsigned long WIFI_RETRY_MS           = 10000;
 const unsigned long MQTT_RETRY_MS           = 5000;
@@ -115,6 +119,14 @@ struct DriverMetrics {
   int   yawns = -1;
   long  closedMs = -1;
   char  source[8] = "-";
+  // Kết quả model AI (Random Forest) trên laptop
+  char  label[12] = "";          // alert / drowsy / yawning
+  float conf = -1;               // độ tin cậy 0..1
+  // Nhận diện danh tính khuôn mặt (YuNet + SFace trên laptop)
+  char  driverId[20] = "";       // mã tài xế, hoặc "UNKNOWN" = người lạ
+  char  driverName[128] = "";    // UTF-8
+  float idScore = -1;            // độ giống 0..1
+  uint32_t idAtMs = 0;
 } metrics;
 
 // ------------------------------ Còi -----------------------------------
@@ -234,11 +246,22 @@ void handleDriverMessage(const String& raw, const char* source) {
     if (state < 0 && doc["alert"].is<bool>()) state = doc["alert"].as<bool>() ? DS_ASLEEP : DS_AWAKE;
 
     if (state >= 0) {
+      const char* lbl = doc["lbl"].as<const char*>();
+      const char* drv = doc["drv"].as<const char*>();
+      const char* dn  = doc["dn"].as<const char*>();
       portENTER_CRITICAL(&stateMux);
       metrics.ear      = doc["ear"]     | -1.0f;
       metrics.perclos  = doc["perclos"] | -1.0f;
       metrics.yawns    = doc["yawn"]    | -1;
       metrics.closedMs = doc["closed"]  | -1L;
+      strlcpy(metrics.label, lbl ? lbl : "", sizeof(metrics.label));
+      metrics.conf     = doc["cf"]      | -1.0f;
+      if (drv) {  // không có "drv" (chưa thấy mặt / chưa đăng ký) thì giữ danh tính cũ tới khi hết hạn
+        strlcpy(metrics.driverId, drv, sizeof(metrics.driverId));
+        strlcpy(metrics.driverName, dn ? dn : "", sizeof(metrics.driverName));
+        metrics.idScore = doc["ds"] | -1.0f;
+        metrics.idAtMs  = millis();
+      }
       portEXIT_CRITICAL(&stateMux);
     }
   } else {
@@ -248,6 +271,8 @@ void handleDriverMessage(const String& raw, const char* source) {
       metrics.ear = metrics.perclos = -1;
       metrics.yawns = -1;
       metrics.closedMs = -1;
+      metrics.label[0] = '\0';
+      metrics.conf = -1;
       portEXIT_CRITICAL(&stateMux);
     }
   }
@@ -271,7 +296,7 @@ void pollSerialCommands() {
         handleDriverMessage(serialBuf, "serial");
         serialBuf = "";
       }
-    } else if (serialBuf.length() < 256) {
+    } else if (serialBuf.length() < 400) {  // gói JSON từ Python tối đa ~380 byte
       serialBuf += c;
     }
   }
@@ -400,10 +425,19 @@ void publishDriver() {
   if (m.perclos >= 0)  doc["perclos"] = serialized(String(m.perclos, 1));
   if (m.yawns >= 0)    doc["yawns"] = m.yawns;
   if (m.closedMs >= 0) doc["eyesClosedMs"] = m.closedMs;
+  if (m.label[0]) {
+    doc["label"] = m.label;
+    if (m.conf >= 0) doc["conf"] = serialized(String(m.conf, 2));
+  }
+  if (m.driverId[0] && now - m.idAtMs < IDENTITY_FRESH_MS) {
+    doc["driverId"]   = m.driverId;
+    doc["driverName"] = m.driverName;
+    if (m.idScore >= 0) doc["idScore"] = serialized(String(m.idScore, 2));
+  }
   doc["source"] = m.source;
   doc["uptime"] = now / 1000;
 
-  char buf[320];
+  char buf[512];
   size_t len = serializeJson(doc, buf, sizeof(buf));
   mqtt.publish(TOPIC_DRIVER, (const uint8_t*)buf, len, true);
 }
@@ -426,9 +460,20 @@ void publishTelemetry(double lat, double lng, double speedKmh, double heading,
   doc["driverState"] = STATE_NAMES[driverState];
   doc["plate"]      = BUS_PLATE;
   doc["color"]      = BUS_COLOR;
-  doc["driverName"] = DRIVER_NAME;
+  // Tên tài xế: ưu tiên người AI vừa nhận diện được (còn hiệu lực), không thì tên cấu hình
+  char idName[128] = "";
+  char idCode[20] = "";
+  portENTER_CRITICAL(&stateMux);
+  if (metrics.driverId[0] && strcmp(metrics.driverId, "UNKNOWN") != 0 &&
+      millis() - metrics.idAtMs < IDENTITY_FRESH_MS) {
+    strlcpy(idName, metrics.driverName, sizeof(idName));
+    strlcpy(idCode, metrics.driverId, sizeof(idCode));
+  }
+  portEXIT_CRITICAL(&stateMux);
+  doc["driverName"] = idName[0] ? idName : DRIVER_NAME;
+  if (idCode[0]) doc["driverId"] = idCode;
 
-  char buf[512];
+  char buf[640];
   size_t len = serializeJson(doc, buf, sizeof(buf));
   if (mqtt.publish(TOPIC_TELEMETRY, (const uint8_t*)buf, len, false)) {
     Serial.printf("[GPS] -> %s\n", buf);

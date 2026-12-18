@@ -48,6 +48,11 @@ class Esp32Link:
     def connected(self) -> bool:
         return self.ser is not None and self.ser.is_open
 
+    @property
+    def active(self) -> bool:
+        """ESP32 đang nhận lệnh: đã mở cổng và firmware đã sẵn sàng (hoặc đã chờ đủ 3 s)."""
+        return self.connected and (self.ready or time.monotonic() - self._last_attempt >= 3.0)
+
     def connect(self) -> bool:
         """Thử mở cổng (tối đa 1 lần mỗi 2 s). Không chặn lâu."""
         now = time.monotonic()
@@ -113,7 +118,8 @@ class Esp32Link:
         # ESP32 tự reset khi mở cổng; nếu firmware cũ không in "Ready" thì vẫn gửi sau 3 s
         if not self.ready and time.monotonic() - self._last_attempt < 3.0:
             return False
-        line = json.dumps(payload, separators=(",", ":")) + "\n"
+        # UTF-8 thô (không \uXXXX) để tên tài xế tiếng Việt ngắn gọn, ESP32 nhận nguyên văn
+        line = json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n"
         try:
             with self._lock:
                 if self.ser is None:

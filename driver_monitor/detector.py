@@ -22,6 +22,7 @@ LEVEL = {AWAKE: 0, SLEEPY: 1, ASLEEP: 2}
 
 @dataclass
 class Config:
+    calibrate: bool = True              # False: không hiệu chuẩn EAR (dùng nhãn của model AI)
     calib_seconds: float = 5.0          # thời gian hiệu chuẩn mắt mở bình thường
     ear_ratio: float = 0.72             # ngưỡng mắt nhắm = 0.72 x EAR trung bình khi mở
     ear_min_thr: float = 0.12
@@ -41,6 +42,7 @@ class Config:
     yawn_min_s: float = 1.2
     yawn_window_s: float = 120.0
     yawn_sleepy_count: int = 2
+    sleepy_while_yawning: bool = False  # True: đang ngáp (>= yawn_min_s) là cảnh báo buồn ngủ ngay
 
     slow_blink_min_s: float = 0.40
     slow_blink_window_s: float = 60.0
@@ -57,6 +59,20 @@ class FaceObservation:
     jaw_open: float | None = None     # blendshape jawOpen (0..1)
     mar: float | None = None          # Mouth Aspect Ratio
     pitch_deg: float | None = None    # góc ngẩng(+)/cúi(-) đầu
+    # Kết quả từ model AI (Random Forest). Khi có, dùng thay cho ngưỡng EAR / jawOpen.
+    eyes_closed_hint: bool | None = None
+    yawning_hint: bool | None = None
+
+
+def rf_config() -> Config:
+    """Thông số cho model Random Forest (theo detect.py của project DriverMonitoringAI)."""
+    return Config(
+        calibrate=False,
+        calib_seconds=3.0,              # chỉ dùng để lấy tư thế đầu chuẩn, không chặn cảnh báo
+        asleep_eyes_closed_s=2.0,       # DROWSY_TIME = 2.0
+        yawn_min_s=1.2,                 # YAWNING_TIME = 1.2
+        sleepy_while_yawning=True,
+    )
 
 
 @dataclass
@@ -88,6 +104,7 @@ class DrowsinessDetector:
         self._calib_time = 0.0
         self.ear_threshold: float | None = None
         self.pitch_baseline = 0.0
+        self._pitch_ready = self.cfg.calibrate  # chế độ AI: chờ có tư thế chuẩn mới xét cúi đầu
 
         self._last_t: float | None = None
         self._closed_samples: deque[tuple[float, float, bool]] = deque()  # (t, dt, closed)
@@ -104,7 +121,7 @@ class DrowsinessDetector:
 
     @property
     def calibrated(self) -> bool:
-        return self.ear_threshold is not None
+        return self.ear_threshold is not None or not self.cfg.calibrate
 
     # ------------------------------------------------------------------
     def update(self, t: float, obs: FaceObservation | None) -> Result:
@@ -139,14 +156,29 @@ class DrowsinessDetector:
                 base = median(self._calib_ears)
                 self.ear_threshold = min(cfg.ear_max_thr, max(cfg.ear_min_thr, base * cfg.ear_ratio))
                 self.pitch_baseline = median(self._calib_pitch) if self._calib_pitch else 0.0
+                self._pitch_ready = True
             return Result(state=AWAKE, calibrating=True, calib_progress=progress, ear=obs.ear)
+
+        # Chế độ model AI: lấy tư thế đầu chuẩn trong vài giây đầu, không chặn cảnh báo
+        if not cfg.calibrate and self._calib_time < cfg.calib_seconds:
+            if obs.pitch_deg is not None:
+                self._calib_pitch.append(obs.pitch_deg)
+            self._calib_time += dt
+            if self._calib_time >= cfg.calib_seconds and self._calib_pitch:
+                self.pitch_baseline = median(self._calib_pitch)
+                self._pitch_ready = True
 
         # ---------------- Chỉ số tức thời ----------------
         thr = self.ear_threshold
-        eyes_closed = obs.ear < thr or (obs.blink_score is not None and obs.blink_score >= cfg.blink_score_closed)
+        if obs.eyes_closed_hint is not None:
+            eyes_closed = obs.eyes_closed_hint
+        else:
+            eyes_closed = obs.ear < thr or (obs.blink_score is not None and obs.blink_score >= cfg.blink_score_closed)
 
         mouth_open = False
-        if obs.jaw_open is not None:
+        if obs.yawning_hint is not None:
+            mouth_open = obs.yawning_hint
+        elif obs.jaw_open is not None:
             mouth_open = obs.jaw_open >= cfg.yawn_jaw_open
         elif obs.mar is not None:
             mouth_open = obs.mar >= cfg.yawn_mar
@@ -196,7 +228,7 @@ class DrowsinessDetector:
         # Cúi đầu (so với tư thế lúc hiệu chuẩn)
         pitch_rel = None
         head_down_for = 0.0
-        if obs.pitch_deg is not None:
+        if obs.pitch_deg is not None and self._pitch_ready:
             pitch_rel = obs.pitch_deg - self.pitch_baseline
             if pitch_rel <= -cfg.head_down_deg:
                 if self._head_down_since is None:
@@ -221,6 +253,9 @@ class DrowsinessDetector:
             if len(self._yawn_times) >= cfg.yawn_sleepy_count:
                 raw = SLEEPY
                 reasons.append(f"Ngáp {len(self._yawn_times)} lần/2 phút")
+            elif cfg.sleepy_while_yawning and yawning:
+                raw = SLEEPY
+                reasons.append("Đang ngáp")
             if len(self._slow_blink_times) >= cfg.slow_blink_sleepy_count:
                 raw = SLEEPY
                 reasons.append(f"Chớp mắt chậm {len(self._slow_blink_times)} lần/phút")
