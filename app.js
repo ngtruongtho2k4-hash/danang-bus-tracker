@@ -868,7 +868,7 @@
     $("mEarBar").style.width = live && d.ear != null ? `${Math.min(100, (d.ear / 0.35) * 100)}%` : "0%";
     $("mPerclos").textContent = live && d.perclos != null ? `${d.perclos.toFixed(1)} %` : "--";
     $("mPerclosBar").style.width = live && d.perclos != null ? `${Math.min(100, (d.perclos / 30) * 100)}%` : "0%";
-    $("mPerclosBar").className = live && d.perclos >= 15 ? "warn" : "";
+    $("mPerclosBar").className = live && d.perclos >= 25 ? "warn" : "";
     $("mYawns").textContent = live && d.yawns != null ? `${d.yawns} lần` : "--";
     $("mClosed").textContent = live && d.eyesClosedMs != null ? (d.eyesClosedMs > 0 ? `${(d.eyesClosedMs / 1000).toFixed(1)} s` : "Mắt mở") : "--";
 
