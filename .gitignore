@@ -1,0 +1,10 @@
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+driver_monitor/models/
+driver_monitor/logs/
+
+# Ảnh tài xế: chỉ công khai ảnh đang dùng trên web
+assets/drivers/*
+!assets/drivers/driver-1.jpg

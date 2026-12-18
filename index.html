@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>gpsxebus · DanaBus Đà Nẵng</title>
+  <meta name="description" content="Theo dõi xe buýt DanaBus tuyến 05 theo thời gian thực, giám sát tài xế bằng AI và chỉ đường đi bộ tới trạm gần nhất." />
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f1316" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Bộ icon (dùng lại bằng <use href="#i-...">) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-bus" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="15" rx="3"/><path d="M5 11h14M8 21v-3M16 21v-3M9.5 6.5h5"/><circle cx="8.5" cy="14.5" r=".6"/><circle cx="15.5" cy="14.5" r=".6"/></symbol>
+      <symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="9" cy="10" r=".7"/><circle cx="15" cy="10" r=".7"/><path d="M9 15c1.6 1.3 4.4 1.3 6 0"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="8" rx="2"/><path d="M12 10.5V21M8.5 21h7M9 6.5h6"/></symbol>
+      <symbol id="i-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
+      <symbol id="i-nav" viewBox="0 0 24 24"><path d="M4 11.5 20 4l-7.5 16-1.8-6.7z"/></symbol>
+      <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-12a7 7 0 0 1 14 0c0 5.8-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/></symbol>
+      <symbol id="i-walk" viewBox="0 0 24 24"><circle cx="13" cy="4" r="1.8"/><path d="m9 21 2.2-6.5L9.5 12l1-5 3.5 3 3 1.2M7.5 11.5 10.5 7M13 15l2.5 6"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></symbol>
+      <symbol id="i-signal" viewBox="0 0 24 24"><path d="M4 20v-3M9 20v-7M14 20v-11M19 20V4"/></symbol>
+      <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r=".9"/></symbol>
+      <symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="m3 3 18 18M8.5 16a5 5 0 0 1 7 0M5 12.5a10 10 0 0 1 4.2-2.5M2 9a15 15 0 0 1 4.6-2.9M13.5 8.1A15 15 0 0 1 22 9"/><circle cx="12" cy="19.5" r=".9"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+      <symbol id="i-eye-closed" viewBox="0 0 24 24"><path d="M2 10s3.6 5 10 5 10-5 10-5M5.2 13.4 3.6 15.6M18.8 13.4l1.6 2.2M12 15v2.6M8.4 14.6l-.9 2.4M15.6 14.6l.9 2.4"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9.5v4M12 17.2v.3"/></symbol>
+      <symbol id="i-user-x" viewBox="0 0 24 24"><circle cx="10" cy="8" r="4"/><path d="M3 21a7 7 0 0 1 11.5-5.4M16.5 15.5l5 5M21.5 15.5l-5 5"/></symbol>
+      <symbol id="i-camera-off" viewBox="0 0 24 24"><path d="m3 3 18 18M7 7H4.5A1.5 1.5 0 0 0 3 8.5v9A1.5 1.5 0 0 0 4.5 19H17M9.5 5h5l2 2h3A1.5 1.5 0 0 1 21 8.5V17"/><path d="M9.6 10.6a3 3 0 0 0 3.8 3.8"/></symbol>
+      <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 16.2a6 6 0 0 0 0-8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 19.1a10 10 0 0 0 0-14.2"/></symbol>
+      <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/></symbol>
+      <symbol id="i-bell-off" viewBox="0 0 24 24"><path d="M8.7 3.6A6 6 0 0 1 18 8c0 3.2.6 5.3 1.4 6.7M17 17H3s3-2 3-9c0-.6.1-1.2.3-1.8M10.3 21a1.9 1.9 0 0 0 3.4 0M2 2l20 20"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+      <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
+      <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+      <symbol id="i-turn-left" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/></symbol>
+      <symbol id="i-turn-right" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0-6 6v5"/></symbol>
+      <symbol id="i-straight" viewBox="0 0 24 24"><path d="M12 20V4M6 10l6-6 6 6"/></symbol>
+      <symbol id="i-uturn" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></symbol>
+      <symbol id="i-round" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 22v-6M12 8V2M16 12h6"/></symbol>
+      <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 4h12l-2.5 4L17 12H5"/></symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20h16M7 16v-5M12 16V7M17 16v-8"/></symbol>
+      <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></symbol>
+    </defs>
+  </svg>
+
+  <!-- Cảnh báo tài xế ngủ gục -->
+  <div id="alertBanner" class="alarm hidden" role="alert" aria-live="assertive">
+    <svg class="i alarm-icon"><use href="#i-alert"/></svg>
+    <div class="alarm-text">
+      <strong id="alertBannerTitle">Tài xế đang ngủ gục</strong>
+      <span id="alertBannerSub">Xe 43B-028.45 · Tuyến 05</span>
+    </div>
+    <button id="btnAlertMute" class="alarm-btn" type="button">Tắt tiếng</button>
+  </div>
+
+  <div class="app">
+    <!-- ================= BẢNG ĐIỀU KHIỂN (desktop: cột trái · điện thoại: bottom sheet) ================= -->
+    <aside class="panel" id="sidePanel" aria-label="Thông tin giám sát">
+      <div class="sheet-handle" id="sheetHandle" role="button" tabindex="0" aria-label="Kéo để mở rộng"><span></span></div>
+
+      <header class="head">
+        <div class="brand">
+          <div class="logo"><svg class="i"><use href="#i-bus"/></svg></div>
+          <div>
+            <h1>gpsxebus</h1>
+            <p>DanaBus · Đà Nẵng</p>
+          </div>
+        </div>
+        <span id="liveBadge" class="live demo"><span class="pulse"></span><span id="liveBadgeText">Demo</span></span>
+      </header>
+
+      <div class="conn-row">
+        <button id="btnOpenMqtt" class="conn" type="button" title="Cấu hình kết nối MQTT">
+          <span class="dot" id="mqttDot"></span>
+          <span class="conn-l">Máy chủ</span>
+          <strong id="mqttBtnText">Đang kết nối…</strong>
+          <svg class="i conn-gear"><use href="#i-settings"/></svg>
+        </button>
+        <div class="conn">
+          <span class="dot" id="deviceDot"></span>
+          <span class="conn-l">Thiết bị xe</span>
+          <strong id="deviceText">Chưa thấy</strong>
+        </div>
+        <time class="clock" id="liveClock">--:--</time>
+      </div>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" role="tab" data-tab="bus" type="button"><svg class="i"><use href="#i-bus"/></svg>Xe buýt</button>
+        <button class="tab" role="tab" data-tab="driver" type="button"><svg class="i"><use href="#i-scan"/></svg>Tài xế<span id="driverTabDot" class="tab-dot"></span></button>
+        <button class="tab" role="tab" data-tab="nearby" type="button"><svg class="i"><use href="#i-stop"/></svg>Tìm trạm</button>
+      </nav>
+
+      <div class="scroll-area">
+        <!-- ======================= XE BUÝT ======================= -->
+        <div class="tab-panel active" data-panel="bus">
+          <section class="card trip">
+            <div class="trip-head">
+              <span id="routeBadgeLarge" class="route-badge">05</span>
+              <div class="trip-title">
+                <strong id="routeNameSub">Tuyến 05</strong>
+                <span id="dataSourceLabel">Dữ liệu mô phỏng</span>
+              </div>
+              <span id="busStatusBadge" class="pill moving">Đang chạy</span>
+            </div>
+
+            <div class="next">
+              <div class="next-info">
+                <span class="label">Trạm tiếp theo · <span id="stopProgressLabel">--</span></span>
+                <strong id="nextStopName">--</strong>
+                <span id="nextStopStreet" class="sub">--</span>
+              </div>
+              <div class="next-eta">
+                <strong id="etaCountdown">--</strong>
+                <span id="etaDistance">--</span>
+              </div>
+            </div>
+
+            <div class="seg">
+              <div class="track"><div id="segmentProgressBar" class="fill" style="width:0%"></div></div>
+              <div class="seg-labels"><span id="prevStopLabel">Từ --</span><span id="segmentPercentLabel">0%</span></div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="live-grid">
+              <div class="gauge">
+                <svg viewBox="0 0 120 74" aria-hidden="true">
+                  <path class="arc-bg" d="M 14 64 A 46 46 0 0 1 106 64" />
+                  <path id="speedArcFill" class="arc-fill" d="M 14 64 A 46 46 0 0 1 106 64" />
+                </svg>
+                <div class="gauge-val"><strong id="speedValue">0</strong><span>km/h</span></div>
+              </div>
+              <dl class="facts">
+                <div class="wide"><dt>Vị trí</dt><dd id="currentAddress">Đang định vị…</dd></div>
+                <div><dt>Hướng</dt><dd id="headingValue">--</dd></div>
+                <div><dt>Lượt</dt><dd id="tripDirection">Lượt đi</dd></div>
+                <div class="wide"><dt>Tọa độ</dt><dd id="gpsCoords" class="num">--</dd></div>
+              </dl>
+            </div>
+            <div class="quality" id="gpsQuality">
+              <div><svg class="i"><use href="#i-signal"/></svg><span>Vệ tinh</span><strong id="gpsSats">--</strong></div>
+              <div><svg class="i"><use href="#i-locate"/></svg><span>HDOP</span><strong id="gpsHdop">--</strong></div>
+              <div><svg class="i"><use href="#i-wifi"/></svg><span>WiFi</span><strong id="gpsRssi">--</strong></div>
+              <div><svg class="i"><use href="#i-clock"/></svg><span>Cập nhật</span><strong id="gpsAge">--</strong></div>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2 class="card-title">Lộ trình sắp tới</h2>
+            <ol id="upcomingStopsList" class="stops"></ol>
+          </section>
+
+          <section class="card vehicle">
+            <div class="photo">
+              <img id="driverPhoto" src="assets/drivers/driver-1.jpg" alt="Ảnh tài xế" />
+              <span id="driverMiniState" class="mini unknown" title="Tình trạng tài xế"></span>
+            </div>
+            <div class="vehicle-info">
+              <span class="label">Tài xế</span>
+              <strong id="driverName" class="driver-name">--</strong>
+              <span id="driverCode" class="sub">--</span>
+              <div class="vehicle-meta">
+                <span id="licensePlate" class="plate">--</span>
+                <span class="swatch-wrap"><span id="vehicleColorSwatch" class="swatch"></span><span id="vehicleColorName">--</span></span>
+              </div>
+              <span id="vehicleType" class="sub">--</span>
+            </div>
+          </section>
+        </div>
+
+        <!-- ======================= TÀI XẾ ======================= -->
+        <div class="tab-panel" data-panel="driver">
+          <section id="driverStateHero" class="state unknown">
+            <div class="state-top">
+              <div id="driverStateEmoji" class="state-icon"></div>
+              <div class="state-text">
+                <strong id="driverStateTitle">Chưa có dữ liệu camera</strong>
+                <span id="driverStateSub">Chạy driver_monitor.py trên laptop</span>
+              </div>
+            </div>
+            <div class="levels" aria-hidden="true">
+              <span class="lv lv-awake">Tỉnh táo</span>
+              <span class="lv lv-sleepy">Buồn ngủ</span>
+              <span class="lv lv-asleep">Ngủ gục</span>
+            </div>
+            <span id="driverSourceTag" class="state-src">--</span>
+          </section>
+
+          <section class="card">
+            <h2 class="card-title">Chỉ số từ camera AI</h2>
+            <div class="metrics">
+              <div class="metric">
+                <span class="label">Độ mở mắt (EAR)</span>
+                <strong id="mEar">--</strong>
+                <div class="bar"><div id="mEarBar"></div></div>
+                <small>Mắt mở khoảng 0,25–0,30</small>
+              </div>
+              <div class="metric">
+                <span class="label">PERCLOS · 60 giây</span>
+                <strong id="mPerclos">--</strong>
+                <div class="bar"><div id="mPerclosBar"></div></div>
+                <small>Từ 15% là buồn ngủ</small>
+              </div>
+              <div class="metric">
+                <span class="label">Số lần ngáp · 2 phút</span>
+                <strong id="mYawns">--</strong>
+                <small>Từ 2 lần là buồn ngủ</small>
+              </div>
+              <div class="metric">
+                <span class="label">Đang nhắm mắt</span>
+                <strong id="mClosed">--</strong>
+                <small>Từ 1,5 giây là ngủ gục</small>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2 class="card-title">Ca lái hôm nay</h2>
+            <div class="shift">
+              <div><strong id="statAwakePct">--</strong><span>thời gian tỉnh táo</span></div>
+              <div class="amber"><strong id="statSleepy">0</strong><span>lần buồn ngủ</span></div>
+              <div class="red"><strong id="statAsleep">0</strong><span>lần ngủ gục</span></div>
+            </div>
+            <ol id="driverTimeline" class="events"><li class="empty">Chưa có sự kiện</li></ol>
+          </section>
+
+          <section class="card">
+            <h2 class="card-title">Thử còi trên xe</h2>
+            <div class="tests">
+              <button class="test sleepy" data-test="SLEEPY" type="button"><svg class="i"><use href="#i-eye-closed"/></svg>Buồn ngủ</button>
+              <button class="test asleep" data-test="ASLEEP" type="button"><svg class="i"><use href="#i-moon"/></svg>Ngủ gục</button>
+              <button class="test awake" data-test="AWAKE" type="button"><svg class="i"><use href="#i-check"/></svg>Tắt còi</button>
+            </div>
+            <p class="hint" id="testHint">Khi chưa kết nối máy chủ, nút chỉ mô phỏng trên giao diện.</p>
+          </section>
+        </div>
+
+        <!-- ======================= TÌM TRẠM ======================= -->
+        <div class="tab-panel" data-panel="nearby">
+          <section class="card">
+            <div id="nearbyIdle" class="idle">
+              <div class="idle-art" aria-hidden="true">
+                <svg viewBox="0 0 220 110">
+                  <path d="M12 92 C60 92 70 40 120 44 S170 70 208 30" fill="none" stroke="currentColor" stroke-width="3" stroke-dasharray="2 9" stroke-linecap="round" opacity=".55"/>
+                  <circle cx="12" cy="92" r="9" class="art-user"/>
+                  <circle cx="12" cy="92" r="17" class="art-user-halo"/>
+                  <rect x="196" y="6" width="26" height="18" rx="4" class="art-stop"/>
+                  <path d="M209 24v36" stroke="currentColor" stroke-width="3"/>
+                </svg>
+              </div>
+              <h2>Trạm xe buýt nào gần bạn nhất?</h2>
+              <p>Cho phép truy cập vị trí để xem đường đi bộ tới trạm tuyến 05 gần nhất, thời gian xe tới và bạn có kịp chuyến không.</p>
+              <div class="actions">
+                <button id="btnNearbyStart" class="btn primary" type="button"><svg class="i"><use href="#i-locate"/></svg>Dùng vị trí của tôi</button>
+                <button id="btnNearbyPick" class="btn ghost" type="button"><svg class="i"><use href="#i-pin"/></svg>Chọn trên bản đồ</button>
+              </div>
+              <p id="nearbyError" class="error hidden"></p>
+            </div>
+
+            <div id="nearbyActive" class="active-route hidden">
+              <div class="dest">
+                <div class="dest-icon"><svg class="i"><use href="#i-stop"/></svg></div>
+                <div class="dest-text">
+                  <span class="label">Trạm gần nhất · <span id="nearbyStatus">Chưa bật</span></span>
+                  <strong id="nbStopName">--</strong>
+                  <span id="nbStopStreet" class="sub">--</span>
+                </div>
+              </div>
+
+              <div class="duo">
+                <div>
+                  <span class="label"><svg class="i"><use href="#i-walk"/></svg>Bạn đi bộ</span>
+                  <strong id="nbWalkTime">--</strong>
+                  <span id="nbWalkDist" class="sub">--</span>
+                </div>
+                <div>
+                  <span class="label"><svg class="i"><use href="#i-bus"/></svg>Xe tới trạm</span>
+                  <strong id="nbBusEta">--</strong>
+                  <span id="nbBusSub" class="sub">--</span>
+                </div>
+              </div>
+
+              <div id="nbVerdict" class="verdict neutral">--</div>
+
+              <h3 class="sub-title">Chỉ dẫn đường đi</h3>
+              <ol id="nbSteps" class="steps"></ol>
+
+              <div class="route-foot">
+                <span id="nbAccuracy" class="sub">--</span>
+                <div class="actions">
+                  <button id="btnNearbyRecenter" class="btn ghost sm" type="button"><svg class="i"><use href="#i-fit"/></svg>Toàn cảnh</button>
+                  <button id="btnNearbyStop" class="btn ghost sm" type="button"><svg class="i"><use href="#i-x"/></svg>Dừng</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2 class="card-title">Các trạm khác gần bạn</h2>
+            <ul id="nbOtherStops" class="pick-list"><li class="empty">Bật định vị để xem danh sách</li></ul>
+          </section>
+        </div>
+      </div>
+
+      <footer class="foot">
+        <button id="btnToggleSim" class="switch on" type="button" role="switch" aria-checked="true">
+          <span class="knob"></span><span class="switch-l">Mô phỏng khi chưa có ESP32</span>
+        </button>
+        <select id="simSpeed" aria-label="Tốc độ mô phỏng">
+          <option value="1">1×</option>
+          <option value="2" selected>2×</option>
+          <option value="4">4×</option>
+        </select>
+      </footer>
+    </aside>
+
+    <!-- ================= BẢN ĐỒ ================= -->
+    <main class="map-wrap" aria-label="Bản đồ tuyến xe buýt">
+      <div id="map"></div>
+
+      <div class="map-top">
+        <div class="seg-ctrl" role="group" aria-label="Kiểu bản đồ">
+          <button class="map-style-btn active" data-style="google" type="button">Bản đồ</button>
+          <button class="map-style-btn" data-style="sat" type="button">Vệ tinh</button>
+          <button class="map-style-btn" data-style="dark" type="button">Ban đêm</button>
+        </div>
+        <button id="btnFollowBus" class="chip-btn active" type="button"><svg class="i"><use href="#i-nav"/></svg><span>Bám theo xe</span></button>
+      </div>
+
+      <button id="btnFindStop" class="fab" type="button"><svg class="i"><use href="#i-locate"/></svg><span class="fab-text">Tìm trạm gần tôi</span></button>
+
+      <div class="legend" id="mapLegend">
+        <div class="legend-items" id="legendItems"></div>
+        <div class="legend-item"><span class="lg-user"></span>Vị trí của bạn</div>
+        <div class="legend-item"><span class="lg-walk"></span>Đường đi bộ</div>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- ================= CẤU HÌNH MQTT ================= -->
+  <div id="mqttModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mqttModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h3 id="mqttModalTitle">Kết nối thiết bị ESP32</h3>
+          <p>Trang tự kết nối khi mở. Chỉ cần sửa khi bạn đổi máy chủ MQTT hoặc tiền tố topic trong firmware.</p>
+        </div>
+        <button id="btnCloseMqtt" class="icon-btn" type="button" aria-label="Đóng"><svg class="i"><use href="#i-x"/></svg></button>
+      </div>
+
+      <div class="modal-body">
+        <div class="status-box">
+          <div>
+            <span class="label">Trạng thái</span>
+            <strong id="mqttConnStatus" class="mqtt-status">Chưa kết nối</strong>
+          </div>
+          <div class="presets">
+            <button class="preset-btn" type="button" data-url="wss://broker.emqx.io:8084/mqtt">EMQX</button>
+            <button class="preset-btn" type="button" data-url="wss://broker.hivemq.com:8884/mqtt">HiveMQ</button>
+            <button class="preset-btn" type="button" data-url="ws://localhost:8083/mqtt">Local</button>
+          </div>
+        </div>
+
+        <div class="form">
+          <label class="field full"><span>WebSocket URL</span><input id="mqttBrokerUrl" type="text" autocomplete="off" /></label>
+          <label class="field full"><span>Tiền tố topic (giống TOPIC_PREFIX trong firmware)</span><input id="mqttPrefix" type="text" autocomplete="off" /></label>
+          <label class="field"><span>Username</span><input id="mqttUsername" type="text" autocomplete="off" placeholder="Không bắt buộc" /></label>
+          <label class="field"><span>Password</span><input id="mqttPassword" type="password" autocomplete="off" placeholder="Không bắt buộc" /></label>
+        </div>
+
+        <div class="actions">
+          <button id="btnMqttConnect" class="btn primary" type="button">Lưu và kết nối</button>
+          <button id="btnMqttDisconnect" class="btn ghost" type="button" disabled>Ngắt kết nối</button>
+          <button id="btnMqttTest" class="btn ghost" type="button" disabled>Gửi gói GPS thử</button>
+        </div>
+
+        <div class="box">
+          <h4>Topic đang dùng</h4>
+          <ul class="topics" id="topicList"></ul>
+        </div>
+
+        <div class="box">
+          <h4>Gói tin gần nhất</h4>
+          <ul id="mqttLogList" class="log"><li class="empty">Chưa có gói tin nào.</li></ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js" crossorigin=""></script>
+  <script src="data/routes.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,255 @@
+"""Phân loại trạng thái tài xế: AWAKE / SLEEPY / ASLEEP / NO_FACE.
+
+File này chỉ chứa logic (không dùng camera, OpenCV hay MediaPipe) để có thể test bằng dữ liệu giả.
+Mỗi khung hình gọi `DrowsinessDetector.update(t, obs)`:
+    t   : thời điểm (giây, tăng dần)
+    obs : FaceObservation, hoặc None nếu không thấy khuôn mặt.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+from statistics import median
+
+AWAKE = "AWAKE"
+SLEEPY = "SLEEPY"
+ASLEEP = "ASLEEP"
+NO_FACE = "NO_FACE"
+
+LEVEL = {AWAKE: 0, SLEEPY: 1, ASLEEP: 2}
+
+
+@dataclass
+class Config:
+    calib_seconds: float = 5.0          # thời gian hiệu chuẩn mắt mở bình thường
+    ear_ratio: float = 0.72             # ngưỡng mắt nhắm = 0.72 x EAR trung bình khi mở
+    ear_min_thr: float = 0.12
+    ear_max_thr: float = 0.30
+    blink_score_closed: float = 0.70    # blendshape eyeBlink >= 0.7 coi như nhắm
+
+    asleep_eyes_closed_s: float = 1.5   # nhắm mắt liên tục >= 1.5 s -> ngủ gục
+    head_down_deg: float = 20.0         # cúi đầu thấp hơn tư thế chuẩn >= 20 độ
+    asleep_head_down_s: float = 2.0     # ... trong >= 2 s -> ngủ gục
+
+    perclos_window_s: float = 60.0
+    perclos_min_data_s: float = 10.0
+    perclos_sleepy: float = 0.15        # >= 15% thời gian nhắm mắt -> buồn ngủ
+
+    yawn_jaw_open: float = 0.60         # blendshape jawOpen (0..1)
+    yawn_mar: float = 0.60              # dự phòng khi không có blendshape
+    yawn_min_s: float = 1.2
+    yawn_window_s: float = 120.0
+    yawn_sleepy_count: int = 2
+
+    slow_blink_min_s: float = 0.40
+    slow_blink_window_s: float = 60.0
+    slow_blink_sleepy_count: int = 3
+
+    recover_hold_s: float = 3.0         # cần 3 s ổn định mới hạ mức cảnh báo
+    no_face_after_s: float = 1.0
+
+
+@dataclass
+class FaceObservation:
+    ear: float                       # Eye Aspect Ratio trung bình 2 mắt
+    blink_score: float | None = None  # blendshape eyeBlink trung bình (0..1)
+    jaw_open: float | None = None     # blendshape jawOpen (0..1)
+    mar: float | None = None          # Mouth Aspect Ratio
+    pitch_deg: float | None = None    # góc ngẩng(+)/cúi(-) đầu
+
+
+@dataclass
+class Result:
+    state: str
+    calibrating: bool = False
+    calib_progress: float = 0.0
+    ear: float | None = None
+    ear_threshold: float | None = None
+    eyes_closed: bool = False
+    eyes_closed_ms: int = 0
+    perclos: float = 0.0             # phần trăm 0..100
+    yawns: int = 0                   # số lần ngáp trong 2 phút
+    yawning: bool = False
+    slow_blinks: int = 0             # số lần chớp chậm trong 60 s
+    pitch_rel: float | None = None
+    reasons: list[str] = field(default_factory=list)
+
+
+class DrowsinessDetector:
+    def __init__(self, cfg: Config | None = None):
+        self.cfg = cfg or Config()
+        self.reset()
+
+    # ------------------------------------------------------------------
+    def reset(self) -> None:
+        self._calib_ears: list[float] = []
+        self._calib_pitch: list[float] = []
+        self._calib_time = 0.0
+        self.ear_threshold: float | None = None
+        self.pitch_baseline = 0.0
+
+        self._last_t: float | None = None
+        self._closed_samples: deque[tuple[float, float, bool]] = deque()  # (t, dt, closed)
+        self._closed_since: float | None = None
+        self._head_down_since: float | None = None
+        self._mouth_open_since: float | None = None
+        self._yawn_counted = False
+        self._yawn_times: deque[float] = deque()
+        self._slow_blink_times: deque[float] = deque()
+        self._no_face_since: float | None = None
+
+        self.state = AWAKE
+        self._lower_since: float | None = None
+
+    @property
+    def calibrated(self) -> bool:
+        return self.ear_threshold is not None
+
+    # ------------------------------------------------------------------
+    def update(self, t: float, obs: FaceObservation | None) -> Result:
+        cfg = self.cfg
+        dt = 0.0 if self._last_t is None else max(0.0, min(0.5, t - self._last_t))
+        self._last_t = t
+
+        # ---------------- Không thấy mặt ----------------
+        if obs is None:
+            if self._no_face_since is None:
+                self._no_face_since = t
+            self._closed_since = None
+            self._head_down_since = None
+            self._mouth_open_since = None
+            lost_for = t - self._no_face_since
+            # Đang ngủ gục mà mất mặt (gục hẳn xuống) -> giữ cảnh báo ngủ gục
+            if self.state == ASLEEP:
+                return Result(state=ASLEEP, reasons=["Mất khuôn mặt khi đang ngủ gục"])
+            if lost_for >= cfg.no_face_after_s:
+                return Result(state=NO_FACE, reasons=[f"Không thấy mặt {lost_for:.1f}s"])
+            return Result(state=self.state, calibrating=not self.calibrated)
+        self._no_face_since = None
+
+        # ---------------- Hiệu chuẩn ----------------
+        if not self.calibrated:
+            self._calib_ears.append(obs.ear)
+            if obs.pitch_deg is not None:
+                self._calib_pitch.append(obs.pitch_deg)
+            self._calib_time += dt
+            progress = min(1.0, self._calib_time / cfg.calib_seconds)
+            if progress >= 1.0 and len(self._calib_ears) >= 10:
+                base = median(self._calib_ears)
+                self.ear_threshold = min(cfg.ear_max_thr, max(cfg.ear_min_thr, base * cfg.ear_ratio))
+                self.pitch_baseline = median(self._calib_pitch) if self._calib_pitch else 0.0
+            return Result(state=AWAKE, calibrating=True, calib_progress=progress, ear=obs.ear)
+
+        # ---------------- Chỉ số tức thời ----------------
+        thr = self.ear_threshold
+        eyes_closed = obs.ear < thr or (obs.blink_score is not None and obs.blink_score >= cfg.blink_score_closed)
+
+        mouth_open = False
+        if obs.jaw_open is not None:
+            mouth_open = obs.jaw_open >= cfg.yawn_jaw_open
+        elif obs.mar is not None:
+            mouth_open = obs.mar >= cfg.yawn_mar
+
+        # Ngáp: miệng mở rộng liên tục >= 1.2 s (nói chuyện không mở lâu như vậy)
+        yawning = False
+        if mouth_open:
+            if self._mouth_open_since is None:
+                self._mouth_open_since = t
+            if t - self._mouth_open_since >= cfg.yawn_min_s:
+                yawning = True
+                if not self._yawn_counted:
+                    self._yawn_counted = True
+                    self._yawn_times.append(t)
+        else:
+            self._mouth_open_since = None
+            self._yawn_counted = False
+
+        # Khi ngáp mắt thường nheo lại -> không tính là nhắm mắt để tránh báo nhầm ngủ gục
+        counts_as_closed = eyes_closed and not (yawning or mouth_open)
+
+        # Thời gian nhắm liên tục + chớp mắt chậm
+        if counts_as_closed:
+            if self._closed_since is None:
+                self._closed_since = t
+        else:
+            if self._closed_since is not None:
+                dur = t - self._closed_since
+                if cfg.slow_blink_min_s <= dur < cfg.asleep_eyes_closed_s:
+                    self._slow_blink_times.append(t)
+            self._closed_since = None
+        closed_for = (t - self._closed_since) if self._closed_since is not None else 0.0
+
+        # PERCLOS: tỷ lệ thời gian nhắm mắt trong 60 s gần nhất
+        self._closed_samples.append((t, dt, counts_as_closed))
+        while self._closed_samples and self._closed_samples[0][0] < t - cfg.perclos_window_s:
+            self._closed_samples.popleft()
+        total = sum(s[1] for s in self._closed_samples)
+        closed_total = sum(s[1] for s in self._closed_samples if s[2])
+        perclos = closed_total / total if total >= cfg.perclos_min_data_s else 0.0
+
+        while self._yawn_times and self._yawn_times[0] < t - cfg.yawn_window_s:
+            self._yawn_times.popleft()
+        while self._slow_blink_times and self._slow_blink_times[0] < t - cfg.slow_blink_window_s:
+            self._slow_blink_times.popleft()
+
+        # Cúi đầu (so với tư thế lúc hiệu chuẩn)
+        pitch_rel = None
+        head_down_for = 0.0
+        if obs.pitch_deg is not None:
+            pitch_rel = obs.pitch_deg - self.pitch_baseline
+            if pitch_rel <= -cfg.head_down_deg:
+                if self._head_down_since is None:
+                    self._head_down_since = t
+                head_down_for = t - self._head_down_since
+            else:
+                self._head_down_since = None
+
+        # ---------------- Phân loại ----------------
+        reasons: list[str] = []
+        raw = AWAKE
+        if closed_for >= cfg.asleep_eyes_closed_s:
+            raw = ASLEEP
+            reasons.append(f"Nhắm mắt {closed_for:.1f}s")
+        if head_down_for >= cfg.asleep_head_down_s:
+            raw = ASLEEP
+            reasons.append(f"Gục đầu {head_down_for:.1f}s")
+        if raw != ASLEEP:
+            if perclos >= cfg.perclos_sleepy:
+                raw = SLEEPY
+                reasons.append(f"PERCLOS {perclos * 100:.0f}%")
+            if len(self._yawn_times) >= cfg.yawn_sleepy_count:
+                raw = SLEEPY
+                reasons.append(f"Ngáp {len(self._yawn_times)} lần/2 phút")
+            if len(self._slow_blink_times) >= cfg.slow_blink_sleepy_count:
+                raw = SLEEPY
+                reasons.append(f"Chớp mắt chậm {len(self._slow_blink_times)} lần/phút")
+
+        self._apply_hysteresis(t, raw)
+
+        return Result(
+            state=self.state,
+            ear=obs.ear,
+            ear_threshold=thr,
+            eyes_closed=counts_as_closed,
+            eyes_closed_ms=int(closed_for * 1000),
+            perclos=perclos * 100,
+            yawns=len(self._yawn_times),
+            yawning=yawning,
+            slow_blinks=len(self._slow_blink_times),
+            pitch_rel=pitch_rel,
+            reasons=reasons,
+        )
+
+    # ------------------------------------------------------------------
+    def _apply_hysteresis(self, t: float, raw: str) -> None:
+        """Tăng mức cảnh báo ngay lập tức, chỉ hạ mức khi ổn định đủ `recover_hold_s`."""
+        if LEVEL[raw] >= LEVEL[self.state]:
+            self.state = raw
+            self._lower_since = None
+            return
+        if self._lower_since is None:
+            self._lower_since = t
+        if t - self._lower_since >= self.cfg.recover_hold_s:
+            self.state = raw
+            self._lower_since = None
